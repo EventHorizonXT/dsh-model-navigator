@@ -25,6 +25,7 @@ if (slotsVersion !== hostVersion) throw Error(`SlotCore ${slotsVersion} does not
 const cordis = await import(pathToFileURL(path.join(moduleRoot, '@deepseek-ai/cordis/lib/index.js')));
 // The shipped snapshot module references bundler-only zustand/immer packages.
 // Simulate this boundary explicitly; SlotCore and ModelDirectory remain real host code.
+const createdStores = [];
 const storeModule = { createSnapshotStore(initial) {
   let state = initial;
   const listeners = new Set();
@@ -32,8 +33,10 @@ const storeModule = { createSnapshotStore(initial) {
     getSnapshot: () => state,
     subscribe: fn => { listeners.add(fn); return () => listeners.delete(fn); },
     set: next => { state = next; for (const fn of Array.from(listeners)) fn(); },
-    update: fn => { const next = { ...state }; fn(next); store.set(next); }
+    update: fn => { const next = { ...state }; fn(next); store.set(next); },
+    listenerCount: () => listeners.size,
   };
+  createdStores.push(store);
   return store;
 } };
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -44,6 +47,18 @@ const document = {
   querySelector: () => null,
   createElement: () => ({ dataset: {}, setAttribute: noop, remove: noop }),
 };
+class MissingModuleFactoryError extends Error {
+  constructor(file) {
+    super(`Module ${file} did not register a __ModuleLoader__ factory.`);
+  }
+}
+function toPlain(value) {
+  if (value === null || typeof value !== 'object') return value;
+  if (Array.isArray(value)) return Array.from(value, toPlain);
+  const plain = {};
+  for (const [key, item] of Object.entries(value)) plain[key] = toPlain(item);
+  return plain;
+}
 function loadModule(file, require) {
   let registration;
   const sandbox = {
@@ -56,7 +71,7 @@ function loadModule(file, require) {
   };
   vm.runInNewContext(fs.readFileSync(file, 'utf8'), sandbox, { filename: file });
   if (!registration || typeof registration.factory !== 'function') {
-    throw Error(`Module ${file} did not register a __ModuleLoader__ factory.`);
+    throw new MissingModuleFactoryError(file);
   }
   return { registration, exports: registration.factory(require) };
 }
@@ -76,16 +91,39 @@ const requireHostModule = name => {
   return modules[name];
 };
 let SlotCore;
+const slotCandidates = [];
 if (fs.existsSync(slotsClientFile)) {
-  const loadedSlots = load(slotsClientFile, requireHostModule);
-  if (typeof loadedSlots?.SlotCore === 'function') SlotCore = loadedSlots.SlotCore;
-}
-if (typeof SlotCore !== 'function' && fs.existsSync(slotsIndexFile)) {
-  const fallbackSlots = await import(pathToFileURL(slotsIndexFile));
-  if (typeof fallbackSlots?.SlotCore === 'function') SlotCore = fallbackSlots.SlotCore;
+  try {
+    const loadedSlots = load(slotsClientFile, requireHostModule);
+    if (typeof loadedSlots?.SlotCore === 'function') {
+      SlotCore = loadedSlots.SlotCore;
+    } else {
+      slotCandidates.push(`${slotsClientFile} (no SlotCore function export)`);
+    }
+  } catch (error) {
+    if (error instanceof MissingModuleFactoryError && fs.existsSync(slotsIndexFile)) {
+      slotCandidates.push(`${slotsClientFile} (${error.message})`);
+    } else {
+      throw error;
+    }
+  }
+} else {
+  slotCandidates.push(`${slotsClientFile} (missing)`);
 }
 if (typeof SlotCore !== 'function') {
-  throw Error(`SlotCore export not found in ${slotsRoot} (checked lib/client.js and lib/index.js).`);
+  if (fs.existsSync(slotsIndexFile)) {
+    const fallbackSlots = await import(pathToFileURL(slotsIndexFile));
+    if (typeof fallbackSlots?.SlotCore === 'function') {
+      SlotCore = fallbackSlots.SlotCore;
+    } else {
+      slotCandidates.push(`${slotsIndexFile} (no SlotCore function export)`);
+    }
+  } else {
+    slotCandidates.push(`${slotsIndexFile} (missing)`);
+  }
+}
+if (typeof SlotCore !== 'function') {
+  throw Error(`SlotCore export not found in ${slotsRoot}; tried: ${slotCandidates.join('; ')}.`);
 }
 console.log(`host model-selection ${hostVersion}, SlotCore ${slotsVersion}`);
 const native = load(path.join(moduleRoot, '@deepseek-ai/dsh-client-ui-model-selection/lib/client.js'), requireHostModule);
@@ -139,6 +177,21 @@ const { registration: pluginRegistration, exports: plugin } = loadModule(path.jo
   if (name === 'react') return React;
   throw Error('Optional module unavailable: ' + name);
 });
+const EXPECTED_PLUGIN_INJECT = [
+  'slots',
+  'sessions',
+  'modelDirectories',
+  'locale',
+  'remote',
+  'remote.session',
+  'remote.models',
+  'remote.subagents',
+  'uiResponsive',
+];
+assert.ok(Array.isArray(plugin.inject), 'plugin must export an inject array');
+for (const service of EXPECTED_PLUGIN_INJECT) {
+  assert.ok(plugin.inject.includes(service), `plugin.inject must declare "${service}" for host 0.3.0-rc.2`);
+}
 assert.equal(typeof pluginRegistration.meta, 'function', 'plugin module must expose meta() for host DocumentStyles');
 const pluginMeta = pluginRegistration.meta();
 const stylesheet = pluginMeta?.stylesheets?.['src/client/model-navigator.css'];
@@ -149,7 +202,7 @@ assert.ok(cssText.trim().length > 0, 'plugin stylesheet text must be non-empty')
 assert.ok(cssText.includes('.dsmn_trigger'), 'plugin stylesheet must define .dsmn_trigger');
 assert.ok(cssText.includes('--dsh-model-anchor'), 'plugin stylesheet must reference --dsh-model-anchor');
 assert.ok(cssText.includes(':not([data-menu-material])'), 'plugin stylesheet must guard fallback fill with :not([data-menu-material])');
-console.log('PASS: plugin module registration: meta.stylesheets["src/client/model-navigator.css"] exposes non-empty CSS with trigger, anchor, and menu-material rules.');
+console.log('PASS: plugin module registration: inject declares all 9 host services and meta.stylesheets["src/client/model-navigator.css"] exposes non-empty CSS with trigger, anchor, and menu-material rules.');
 plugin.apply(ctx);
 const winner = () => slots.entriesOfSlot('conversation.input.model')[0];
 assert.equal(winner().registrant, 'navigator', 'navigator must replace the installed Codex picker too');
@@ -195,93 +248,72 @@ assert.ok('failures' in directory.store.getSnapshot(), 'ModelDirectory snapshot 
 assert.equal(typeof face.labels.slots.entriesOfSlot, 'function', 'face must expose the SlotCore read API for model child slots');
 // SlotCore batches change notifications into a microtask; drain before asserting.
 const drainMicrotasks = async () => { for (let i = 0; i < 5; i += 1) await Promise.resolve(); };
-const labelVersion = face.labels.slots.getVersion(LABEL_SLOT);
-let labelNotified = 0;
-const offLabel = face.labels.slots.subscribe(LABEL_SLOT, () => { labelNotified += 1; });
-const LabelBadge = () => null;
-const disposeLabel = slots.register({ name: LABEL_SLOT, registrant: 'label-1017', locale: 'label-1017', inject: () => ({}) }, LabelBadge);
-const labelEntries = face.labels.slots.entriesOfSlot(LABEL_SLOT);
-assert.equal(labelEntries.length, 1, 'label entry must be visible while the navigator owns the model seat');
-assert.equal(labelEntries[0].registrant, 'label-1017');
-assert.equal(labelEntries[0].component, LabelBadge, 'navigator renders entry.component');
-assert.equal(labelEntries[0].locale, 'label-1017', 'navigator binds t to entry.locale');
-assert.equal(typeof labelEntries[0].inject, 'function', 'navigator merges entry.inject(sessionId) into props');
-await drainMicrotasks();
-assert.ok(labelNotified > 0, 'subscribe must fire (microtask-batched) when a label entry registers');
-const labelVersionAfter = face.labels.slots.getVersion(LABEL_SLOT);
-assert.notEqual(labelVersionAfter, labelVersion, 'getVersion must move when a label entry registers');
-const notifiedBeforeDispose = labelNotified;
-disposeLabel();
-assert.equal(face.labels.slots.entriesOfSlot(LABEL_SLOT).length, 0);
-await drainMicrotasks();
-assert.ok(labelNotified > notifiedBeforeDispose, 'subscribe must fire when a label entry is disposed');
-assert.notEqual(face.labels.slots.getVersion(LABEL_SLOT), labelVersionAfter);
-offLabel();
-// Agent-team style options (list) and pane (keyed) child slots with top-level id/order/key/module stamped by SlotRegistry.
+async function verifyChildSlot({ slotName, registerOptions, expectedOptions, component }) {
+  const versionBefore = face.labels.slots.getVersion(slotName);
+  let notified = 0;
+  const unsubscribe = face.labels.slots.subscribe(slotName, () => { notified += 1; });
+  try {
+    const dispose = slots.register({ name: slotName, ...registerOptions }, component);
+    const entries = face.labels.slots.entriesOfSlot(slotName);
+    assert.equal(entries.length, 1, `${slotName} entry must be visible while the navigator owns the model seat`);
+    assert.equal(entries[0].registrant, registerOptions.registrant, `${slotName} must preserve registrant`);
+    assert.equal(entries[0].component, component, `${slotName} must expose entry.component`);
+    assert.equal(entries[0].locale, registerOptions.locale, `${slotName} must expose entry.locale`);
+    assert.equal(entries[0].module, registerOptions.module, `${slotName} must expose entry.module`);
+    assert.deepEqual(toPlain(entries[0].options), expectedOptions, `${slotName} must populate entry.options`);
+    assert.equal(typeof entries[0].inject, 'function', `${slotName} must expose entry.inject`);
+    await drainMicrotasks();
+    assert.ok(notified > 0, `${slotName} subscribe must fire (microtask-batched) on register`);
+    const versionAfterRegister = face.labels.slots.getVersion(slotName);
+    assert.ok(versionAfterRegister > versionBefore, `${slotName} getVersion must strictly increment on register`);
+    const notifiedBeforeDispose = notified;
+    dispose();
+    assert.equal(face.labels.slots.entriesOfSlot(slotName).length, 0, `${slotName} entries must clear on dispose`);
+    await drainMicrotasks();
+    assert.ok(notified > notifiedBeforeDispose, `${slotName} subscribe must fire on dispose`);
+    assert.ok(face.labels.slots.getVersion(slotName) > versionAfterRegister, `${slotName} getVersion must strictly increment on dispose`);
+  } finally {
+    unsubscribe();
+  }
+}
 const AGENT_TEAM_MODULE = '@deepseek-ai/dsh-client-ui-agent-team';
-const optionsVersion = face.labels.slots.getVersion(OPTIONS_SLOT);
-let optionsNotified = 0;
-const offOptions = face.labels.slots.subscribe(OPTIONS_SLOT, () => { optionsNotified += 1; });
-const TeamModeToggle = () => null;
-const disposeOptions = slots.register({
-  name: OPTIONS_SLOT,
-  id: 'agent-team',
-  order: 20,
-  registrant: 'agent-team',
-  locale: 'agent-team',
-  module: AGENT_TEAM_MODULE,
-  inject: () => ({}),
-}, TeamModeToggle);
-const optionEntries = face.labels.slots.entriesOfSlot(OPTIONS_SLOT);
-assert.equal(optionEntries.length, 1, 'options entry must be visible while the navigator owns the model seat');
-assert.equal(optionEntries[0].component, TeamModeToggle, 'navigator renders options entry.component');
-assert.equal(optionEntries[0].locale, 'agent-team', 'navigator binds t to options entry.locale');
-assert.equal(optionEntries[0].module, AGENT_TEAM_MODULE, 'navigator reads options entry.module for data-plugin');
-assert.deepEqual({ ...optionEntries[0].options }, { id: 'agent-team', order: 20 }, 'SlotCore stores id/order under entry.options');
-assert.equal(typeof optionEntries[0].inject, 'function', 'navigator merges options entry.inject(sessionId) into props');
-await drainMicrotasks();
-assert.ok(optionsNotified > 0, 'subscribe must fire (microtask-batched) when an options entry registers');
-const optionsVersionAfter = face.labels.slots.getVersion(OPTIONS_SLOT);
-assert.ok(optionsVersionAfter > optionsVersion, 'getVersion must increment when an options entry registers');
-const optionsNotifiedBeforeDispose = optionsNotified;
-disposeOptions();
-assert.equal(face.labels.slots.entriesOfSlot(OPTIONS_SLOT).length, 0);
-await drainMicrotasks();
-assert.ok(optionsNotified > optionsNotifiedBeforeDispose, 'subscribe must fire when an options entry is disposed');
-assert.ok(face.labels.slots.getVersion(OPTIONS_SLOT) > optionsVersionAfter, 'getVersion must increment when an options entry is disposed');
-offOptions();
-
-const paneVersion = face.labels.slots.getVersion(PANE_SLOT);
-let paneNotified = 0;
-const offPane = face.labels.slots.subscribe(PANE_SLOT, () => { paneNotified += 1; });
-const TeamModePane = () => null;
-const disposePane = slots.register({
-  name: PANE_SLOT,
-  key: 'agent-team',
-  registrant: 'agent-team',
-  locale: 'agent-team',
-  module: AGENT_TEAM_MODULE,
-  inject: () => ({}),
-}, TeamModePane);
-const paneEntries = face.labels.slots.entriesOfSlot(PANE_SLOT);
-assert.equal(paneEntries.length, 1, 'pane entry must be visible while the navigator owns the model seat');
-assert.equal(paneEntries[0].component, TeamModePane, 'navigator renders pane entry.component');
-assert.equal(paneEntries[0].locale, 'agent-team', 'navigator binds t to pane entry.locale');
-assert.equal(paneEntries[0].module, AGENT_TEAM_MODULE, 'navigator reads pane entry.module for data-plugin');
-assert.deepEqual({ ...paneEntries[0].options }, { key: 'agent-team' }, 'SlotCore stores key under entry.options');
-assert.equal(typeof paneEntries[0].inject, 'function', 'navigator merges pane entry.inject(sessionId) into props');
-await drainMicrotasks();
-assert.ok(paneNotified > 0, 'subscribe must fire (microtask-batched) when a pane entry registers');
-const paneVersionAfter = face.labels.slots.getVersion(PANE_SLOT);
-assert.ok(paneVersionAfter > paneVersion, 'getVersion must increment when a pane entry registers');
-const paneNotifiedBeforeDispose = paneNotified;
-disposePane();
-assert.equal(face.labels.slots.entriesOfSlot(PANE_SLOT).length, 0);
-await drainMicrotasks();
-assert.ok(paneNotified > paneNotifiedBeforeDispose, 'subscribe must fire when a pane entry is disposed');
-assert.ok(face.labels.slots.getVersion(PANE_SLOT) > paneVersionAfter, 'getVersion must increment when a pane entry is disposed');
-offPane();
-console.log('PASS: model child slots (label/options/pane): official declaration only, entries visible to navigator with component/locale/module/options/inject, batched subscribe + version move on register/dispose.');
+await verifyChildSlot({
+  slotName: LABEL_SLOT,
+  registerOptions: {
+    registrant: 'label-1017',
+    locale: 'label-1017',
+    module: '@example/label-1017',
+    inject: () => ({}),
+  },
+  expectedOptions: {},
+  component: () => null,
+});
+await verifyChildSlot({
+  slotName: OPTIONS_SLOT,
+  registerOptions: {
+    id: 'agent-team',
+    order: 20,
+    registrant: 'agent-team',
+    locale: 'agent-team',
+    module: AGENT_TEAM_MODULE,
+    inject: () => ({}),
+  },
+  expectedOptions: { id: 'agent-team', order: 20 },
+  component: () => null,
+});
+await verifyChildSlot({
+  slotName: PANE_SLOT,
+  registerOptions: {
+    key: 'agent-team',
+    registrant: 'agent-team',
+    locale: 'agent-team',
+    module: AGENT_TEAM_MODULE,
+    inject: () => ({}),
+  },
+  expectedOptions: { key: 'agent-team' },
+  component: () => null,
+});
+console.log('PASS: model child slots (label/options/pane): official declaration only, entries visible to navigator with component/locale/module/options/inject, batched subscribe + monotonic version on register/dispose.');
 face.store.patch({ enabled: false });
 assert.equal(winner().registrant, 'codex-subscription', 'disabling must restore the previously active picker');
 face.store.patch({ enabled: true });
@@ -299,10 +331,68 @@ assert.equal(winner().registrant, 'codex-subscription');
 disposeCodex();
 assert.equal(winner().registrant, 'official');
 directory.dispose();
-console.log('PASS: real host slots + real ModelDirectory: single entry, shared projection, disable/enable, Codex priority conflict in both activation orders, crash fallback, unload.');
+assert.equal(catalog.store.listenerCount(), 0, 'disposing ModelDirectory must release catalog listener');
+assert.equal(projection.listenerCount(), 0, 'disposing ModelDirectory must release projection listener');
+assert.equal(directory.store.listenerCount(), 0, 'direct integration must leave zero directory store listeners');
+console.log('PASS: real host slots + real ModelDirectory: single entry, shared projection, disable/enable, Codex priority conflict in both activation orders, crash fallback, unload, zero leaked listeners.');
 
-// Exercise a cold resolver with the real Cordis caller-context tracing. A direct
-// ModelDirectory fixture above skips this dependency boundary entirely.
+// Exercise real Cordis 4.2.0 fiber activation gating, ModelDirectoryResolver cold catalog recovery,
+// per-session remote routing (ordinary / continuable subagent / non-continuable subagent),
+// recreated binding identity, and session-scope disposal cleanup.
+class Remote extends cordis.Service {
+  constructor(ctx) { super(ctx, 'remote'); }
+  get session() { return this.ctx['remote.session']; }
+  get models() { return this.ctx['remote.models']; }
+  get subagents() { return this.ctx['remote.subagents']; }
+  $on() { return noop; }
+}
+
+async function verifyInjectionGate(missingService) {
+  const gateRoot = new cordis.Context();
+  const gateRegistrations = [];
+  const gatedServices = {
+    'remote.models': { catalog: async () => ({ ok: true, value: { groups: snapshot.groups, failures: [], default: snapshot.current } }) },
+    'remote.subagents': { selectModelByUser: async () => ({ ok: true }) },
+    uiResponsive: {},
+  };
+  const baseFiber = gateRoot.plugin({ apply(ctx) {
+    ctx.provide('remote.session', { selectModel: async () => ({ ok: true }) });
+    for (const [serviceName, serviceValue] of Object.entries(gatedServices)) {
+      if (serviceName !== missingService) ctx.provide(serviceName, serviceValue);
+    }
+    new Remote(ctx);
+    ctx.provide('sessions', { scope: () => gateRoot, binding: () => undefined, subagentAddress: () => undefined });
+    ctx.provide('modelDirectories', { directoryFor: () => { throw Error('unexpected directoryFor in gate check'); } });
+    ctx.provide('slots', {
+      inject: (_key, callback) => callback(),
+      register: (options, component) => { gateRegistrations.push({ options, component }); return noop; },
+    });
+    ctx.provide('locale', { register: () => noop, bind: () => key => key });
+  } });
+  await baseFiber.await();
+  const gatePickerFiber = gateRoot.plugin(plugin);
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(gateRegistrations.length, 0, `navigator must not activate while sibling service "${missingService}" is missing`);
+  const unlockFiber = gateRoot.plugin({ apply(ctx) {
+    ctx.provide(missingService, gatedServices[missingService]);
+  } });
+  await unlockFiber.await();
+  await gatePickerFiber.await();
+  assert.ok(
+    gateRegistrations.some(entry => entry.options.name === 'conversation.input.model'),
+    `navigator must activate once sibling service "${missingService}" is provided`,
+  );
+  await gatePickerFiber.dispose();
+  await unlockFiber.dispose();
+  await baseFiber.dispose();
+  await gateRoot.fiber.dispose();
+}
+for (const gatedService of ['remote.models', 'remote.subagents', 'uiResponsive']) {
+  await verifyInjectionGate(gatedService);
+}
+console.log('PASS: real Cordis activation gates: navigator waits when remote.models, remote.subagents, or uiResponsive is absent and activates once provided.');
+
+const coldStoreStart = createdStores.length;
 const coldRoot = new cordis.Context();
 const coldRegistrations = [];
 const coldProjection = storeModule.createSnapshotStore({ next: snapshot.current });
@@ -322,11 +412,15 @@ const coldAddresses = new Map([
 ]);
 const scopeCalls = [];
 let catalogCalls = 0;
+let localeRegisterCalls = 0;
+let localeBindCalls = 0;
 const sessionSelectCalls = [];
 const subagentSelectCalls = [];
 const modelsWire = {
   catalog: async () => {
     catalogCalls += 1;
+    // Fail ModelDirectoryResolver's boot prefetch once so coldFace.load() exercises real recovery.
+    if (catalogCalls === 1) return { ok: false, error: { code: 'catalog/boot', message: 'not ready' } };
     return { ok: true, value: { groups: snapshot.groups, failures: [], default: snapshot.current } };
   },
 };
@@ -344,13 +438,8 @@ const subagentsWire = {
     return { ok: true };
   },
 };
-class Remote extends cordis.Service {
-  constructor(ctx) { super(ctx, 'remote'); }
-  get session() { return this.ctx['remote.session']; }
-  get models() { return this.ctx['remote.models']; }
-  get subagents() { return this.ctx['remote.subagents']; }
-  $on() { return noop; }
-}
+const sessionScopeFiber = coldRoot.plugin(() => {});
+await sessionScopeFiber.await();
 // Services must live in a sibling provider fiber. Providing on the root would
 // bypass consumer injection checks through the root's own service store.
 const transportFiber = coldRoot.plugin({ apply(ctx) {
@@ -360,7 +449,7 @@ const transportFiber = coldRoot.plugin({ apply(ctx) {
   new Remote(ctx);
   ctx.provide('uiResponsive', {});
   ctx.provide('sessions', {
-    scope: sessionId => { scopeCalls.push(sessionId); return coldRoot; },
+    scope: sessionId => { scopeCalls.push(sessionId); return sessionScopeFiber.ctx; },
     binding: sessionId => coldBindings.get(sessionId),
     subagentAddress: sessionId => coldAddresses.get(sessionId),
   });
@@ -368,55 +457,82 @@ const transportFiber = coldRoot.plugin({ apply(ctx) {
     inject: (_key, callback) => callback(),
     register: (options, component) => { coldRegistrations.push({ options, component }); return noop; },
   });
-  ctx.provide('locale', { register: () => noop, bind: () => key => key });
+  ctx.provide('locale', {
+    register: () => { localeRegisterCalls += 1; return noop; },
+    bind: () => { localeBindCalls += 1; return key => key; },
+  });
 } });
 await transportFiber.await();
 const resolverFiber = coldRoot.plugin(native.ModelDirectoryResolver);
 await resolverFiber.await();
+await new Promise(resolve => setTimeout(resolve, 0));
 const pickerFiber = coldRoot.plugin(plugin);
 await pickerFiber.await();
+assert.ok(localeRegisterCalls >= 1, 'cold activation must call locale.register');
+assert.ok(localeBindCalls >= 1, 'cold activation must call locale.bind');
 const coldEntry = coldRegistrations.find(entry => entry.options.name === 'conversation.input.model');
 assert.ok(coldEntry, 'navigator must activate without Codex or WorkBuddy');
 
-// 1) Ordinary session: remote.models.catalog() + remote.session.selectModel() + recreated binding.
+// 1) Ordinary session: boot catalog failure -> coldFace.load() recovery -> remote.session.selectModel() -> rebound binding.
 const coldFace = coldEntry.options.inject('cold-session');
 assert.equal(coldFace.available, true, JSON.stringify(coldFace.lastError));
 assert.equal(coldFace.reason, null);
-// Same fire-and-forget load as above: wait for remote.models.catalog → catalog → syncInputs.
+assert.equal(coldFace.lastError, null);
+assert.equal(catalogCalls, 1, 'ModelDirectoryResolver boot prefetch must call remote.models.catalog() once');
+const bootSnapshot = coldFace.directory.getSnapshot();
+assert.equal(bootSnapshot.status, 'error', 'boot catalog failure must surface error status before recovery');
+assert.equal(bootSnapshot.error, 'catalog/boot: not ready');
+assert.equal(bootSnapshot.groups.length, 0);
+// coldFace.load() is fire-and-forget: drain task queue after retry -> ModelCatalogDirectory -> syncInputs.
 coldFace.load();
 await new Promise(resolve => setTimeout(resolve, 0));
-assert.equal(catalogCalls, 1, 'shared catalog must load through remote.models.catalog()');
-assert.equal(coldFace.directory.getSnapshot().groups.length, 1);
+assert.equal(catalogCalls, 2, 'coldFace.load() must retry remote.models.catalog() after boot error');
+const readySnapshot = coldFace.directory.getSnapshot();
+assert.equal(readySnapshot.status, 'ready');
+assert.equal(readySnapshot.error, null);
+assert.equal(readySnapshot.groups.length, 1);
+assert.equal(readySnapshot.current.provider, 'p');
+assert.equal(readySnapshot.current.model, 'm');
 assert.equal((await coldFace.select({ provider: 'p', model: 'cold-selected' })).ok, true);
+assert.equal(coldFace.directory.getSnapshot().current.provider, 'p');
 assert.equal(coldFace.directory.getSnapshot().current.model, 'cold-selected');
 assert.equal(sessionSelectCalls.length, 1);
-assert.deepEqual({ ...sessionSelectCalls[0] }, { sessionId: 'cold-session', provider: 'p', model: 'cold-selected' });
+assert.deepEqual(toPlain(sessionSelectCalls[0]), { sessionId: 'cold-session', provider: 'p', model: 'cold-selected' });
 assert.equal(subagentSelectCalls.length, 0);
-// Recreating a session binding must also create a directory through this path.
+// Recreating a session binding must also create an independent directory through this path.
 coldBindings.set('cold-session', { session: coldSession(coldProjection) });
 const reboundFace = coldEntry.options.inject('cold-session');
 assert.notEqual(reboundFace, coldFace);
 assert.equal(reboundFace.available, true, JSON.stringify(reboundFace.lastError));
+assert.equal(reboundFace.lastError, null);
 assert.notEqual(reboundFace.directory, coldFace.directory);
 
-// 2) Continuable subagent session: available + remote.subagents.selectModelByUser().
+// 2) Continuable subagent session: reuses shared ready catalog + routes select to remote.subagents.selectModelByUser().
 const continuableFace = coldEntry.options.inject('cold-child-continuable');
 assert.equal(continuableFace.available, true, JSON.stringify(continuableFace.lastError));
 assert.equal(continuableFace.reason, null);
+assert.equal(continuableFace.lastError, null);
 continuableFace.load();
 await new Promise(resolve => setTimeout(resolve, 0));
+assert.equal(catalogCalls, 2, 'continuableFace.load() must reuse the already-ready shared catalog');
+assert.equal(continuableFace.directory.getSnapshot().status, 'ready');
 assert.equal(continuableFace.directory.getSnapshot().groups.length, 1);
+assert.equal(continuableFace.directory.getSnapshot().current.provider, 'p');
+assert.equal(continuableFace.directory.getSnapshot().current.model, 'm');
 assert.equal((await continuableFace.select({ provider: 'p', model: 'child-selected' })).ok, true);
+assert.equal(continuableFace.directory.getSnapshot().current.provider, 'p');
 assert.equal(continuableFace.directory.getSnapshot().current.model, 'child-selected');
 assert.equal(subagentSelectCalls.length, 1);
-assert.deepEqual({ ...subagentSelectCalls[0] }, {
+assert.deepEqual(toPlain(subagentSelectCalls[0]), {
   childSessionId: 'cold-child-continuable',
   provider: 'p',
   model: 'child-selected',
 });
 assert.equal(sessionSelectCalls.length, 1, 'continuable subagent selection must not call remote.session.selectModel');
+assert.equal(coldProjection.getSnapshot().next.model, 'cold-selected', 'continuable subagent selection must not mutate ordinary session projection');
+assert.equal(reboundFace.directory.getSnapshot().current.model, 'cold-selected', 'ordinary session directory must remain isolated on cold-selected');
 
-// 3) Non-continuable subagent session: silent skip without directoryFor or remote selection.
+// 3) Non-continuable subagent session: silent skip without directoryFor, remote selection, or projection mutation.
 const oneshotFace = coldEntry.options.inject('cold-child-oneshot');
 assert.equal(oneshotFace.available, false);
 assert.equal(oneshotFace.reason, 'subagent-session');
@@ -430,8 +546,20 @@ assert.equal(await oneshotFace.select({ provider: 'p', model: 'blocked' }), fals
 assert.equal(scopeCalls.includes('cold-child-oneshot'), false, 'non-continuable subagent load/select must not invoke directoryFor');
 assert.equal(sessionSelectCalls.length, 1, 'non-continuable subagent must not call remote.session.selectModel');
 assert.equal(subagentSelectCalls.length, 1, 'non-continuable subagent must not call remote.subagents.selectModelByUser');
+assert.equal(oneshotProjection.getSnapshot().next.model, 'm', 'non-continuable subagent projection must stay untouched');
+assert.equal(coldProjection.listenerCount(), 2, 'initial + rebound ordinary directories must subscribe while session scope is live');
+assert.equal(continuableProjection.listenerCount(), 1, 'continuable subagent directory must subscribe while session scope is live');
+assert.equal(oneshotProjection.listenerCount(), 0, 'non-continuable subagent must not subscribe to projection');
 
 await pickerFiber.dispose();
+await sessionScopeFiber.dispose();
 await resolverFiber.dispose();
 await transportFiber.dispose();
-console.log('PASS: real Cordis + real ModelDirectoryResolver: cold ordinary session (remote.models.catalog + remote.session.selectModel + rebound binding), continuable subagent (remote.subagents.selectModelByUser), and non-continuable subagent skip.');
+await coldRoot.fiber.dispose();
+assert.equal(coldProjection.listenerCount(), 0, 'disposing session scope must release coldProjection listeners');
+assert.equal(continuableProjection.listenerCount(), 0, 'disposing session scope must release continuableProjection listeners');
+assert.equal(oneshotProjection.listenerCount(), 0, 'oneshotProjection must remain at zero listeners');
+for (const store of createdStores.slice(coldStoreStart)) {
+  assert.equal(store.listenerCount(), 0, 'disposing cold-start fibers must leave zero snapshot store listeners');
+}
+console.log('PASS: real Cordis + real ModelDirectoryResolver: cold catalog recovery, ordinary + continuable + non-continuable subagent routing, cross-session isolation, and zero leaked listeners after scope disposal.');
