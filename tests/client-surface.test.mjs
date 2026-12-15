@@ -369,6 +369,8 @@ function loadBundle(file, harness = makeHarness()) {
     // 没有 react-dom」，用来覆盖内联回退路径（见下面的两个浮层渲染测试）。
     if (name === "react-dom" && harness.ReactDOM !== undefined && harness.ReactDOM !== null) return harness.ReactDOM;
     // 同理：默认「平台种子里没有官方 atoms」，用例可显式提供以覆盖复用路径。
+    // 0.3.0-rc.2 推荐从 /client 子路径导入，保留包根作为旧宿主回退。
+    if (name === "@deepseek-ai/dsh-client-ui-primitives/client" && harness.PrimitivesClient !== undefined && harness.PrimitivesClient !== null) return harness.PrimitivesClient;
     if (name === "@deepseek-ai/dsh-client-ui-primitives" && harness.Primitives !== undefined && harness.Primitives !== null) return harness.Primitives;
     throw new Error(`unexpected require(${JSON.stringify(name)})`);
   };
@@ -607,12 +609,27 @@ function fakeCtx(options = {}) {
         if (strict && !declared.has("remote.session")) throw new Error('cannot get property "remote.session" without inject');
         return {};
       },
+      get models() {
+        accesses.push("remote.models");
+        if (strict && !declared.has("remote.models")) throw new Error('cannot get property "remote.models" without inject');
+        return {};
+      },
+      get subagents() {
+        accesses.push("remote.subagents");
+        if (strict && !declared.has("remote.subagents")) throw new Error('cannot get property "remote.subagents" without inject');
+        return {};
+      },
     },
+    uiResponsive: {},
     modelDirectories: {
       directoryFor: () => {
-        // The real resolver reads the calling plugin's remote.session only when
-        // constructing a directory. Other pickers can hide a missing dependency.
-        if (options.coldDirectory) void ctx.remote.session;
+        // The real resolver reads the calling plugin's remote.session / remote.models /
+        // remote.subagents only when constructing a directory. Other pickers can hide a missing dependency.
+        if (options.coldDirectory) {
+          void ctx.remote.session;
+          void ctx.remote.models;
+          void ctx.remote.subagents;
+        }
         return ({
         store: {
           subscribe: () => () => {},
@@ -3027,4 +3044,76 @@ test("0.2.1：选择失败把目录置为 error 时，只报「选择失败」�
   assert.notEqual(chat.props.disabled, true);
   chat.props.onClick();
   assert.equal(calls, 2, "失败后无需等目录事件即可再次提交");
+});
+
+test("0.5.0：inject 声明 0.3.0-rc.2 完整服务依赖，冷启动可访问 remote.models / remote.subagents", () => {
+  const { exports } = loadBundle(CLIENT);
+  for (const dep of ["slots", "sessions", "modelDirectories", "locale", "remote", "remote.session", "remote.models", "remote.subagents", "uiResponsive"]) {
+    assert.ok(exports.inject.includes(dep), `inject 必须声明 ${dep}`);
+  }
+  const { ctx, registrations } = fakeCtx({ coldDirectory: true });
+  exports.apply(ctx);
+  const face = registrations[0].options.inject("cold-030");
+  assert.equal(face.available, true, JSON.stringify(face.lastError));
+
+  // 缺 remote.models 时冷启动必须被门禁拦截
+  const missingModels = fakeCtx({
+    declared: exports.inject.filter((name) => name !== "remote.models"),
+    coldDirectory: true,
+  });
+  exports.apply(missingModels.ctx);
+  const blocked = missingModels.registrations[0].options.inject("cold-missing-models");
+  assert.equal(blocked.available, false);
+  assert.match(String(blocked.lastError), /remote\.models/);
+
+  // 缺 remote.subagents 时冷启动同样必须被门禁拦截
+  const missingSubagents = fakeCtx({
+    declared: exports.inject.filter((name) => name !== "remote.subagents"),
+    coldDirectory: true,
+  });
+  exports.apply(missingSubagents.ctx);
+  const blockedSubagents = missingSubagents.registrations[0].options.inject("cold-missing-subagents");
+  assert.equal(blockedSubagents.available, false);
+  assert.match(String(blockedSubagents.lastError), /remote\.subagents/);
+});
+
+test("0.5.0：可续聊子代理（mode=continuable）可解析目录并切换模型，其余子代理继续静默跳过", async () => {
+  const { exports, render } = loadBundle(CLIENT);
+  let currentAddress = { mode: "continuable", parentSessionId: "root" };
+  const { ctx, registrations, selectCalls } = fakeCtx();
+  ctx.sessions.subagentAddress = () => currentAddress;
+  exports.apply(ctx);
+
+  const continuableFace = registrations[0].options.inject("child-continuable");
+  assert.equal(continuableFace.available, true);
+  assert.ok(continuableFace.directory !== null);
+  const outcome = await continuableFace.select({ provider: "deepseek-account", model: "deepseek-chat" });
+  assert.equal(outcome.ok, true);
+  assert.equal(selectCalls.length, 1);
+
+  currentAddress = { mode: "one-shot", parentSessionId: "root" };
+  const nonContinuableFace = registrations[0].options.inject("child-ephemeral");
+  assert.equal(nonContinuableFace.available, false);
+  assert.equal(nonContinuableFace.reason, "subagent-session");
+  assert.equal(render(registrations[0].component({ ...nonContinuableFace, t: (k) => k })), null);
+});
+
+test("0.5.0：优先加载 @deepseek-ai/dsh-client-ui-primitives/client，缺失时回退包根", () => {
+  const harness = makeHarness();
+  harness.PrimitivesClient = {
+    MenuSurface(props) { return harness.React.createElement("div", { ...props, "data-atom": "PrimitivesClient" }, props.children); },
+  };
+  harness.Primitives = {
+    MenuSurface(props) { return harness.React.createElement("div", { ...props, "data-atom": "PrimitivesRoot" }, props.children); },
+  };
+  const f = navigatorFixture({ directory: staticDirectory(TWO_PROVIDER_SNAPSHOT()), t: (k) => k }, harness);
+  const opened = f.open();
+  assert.ok(findElement(opened, (n) => n.props["data-atom"] === "PrimitivesClient"), "应优先使用 /client 子路径导出");
+
+  const fallbackHarness = makeHarness();
+  fallbackHarness.Primitives = {
+    MenuSurface(props) { return fallbackHarness.React.createElement("div", { ...props, "data-atom": "PrimitivesRoot" }, props.children); },
+  };
+  const fallback = navigatorFixture({ directory: staticDirectory(TWO_PROVIDER_SNAPSHOT()), t: (k) => k }, fallbackHarness);
+  assert.ok(findElement(fallback.open(), (n) => n.props["data-atom"] === "PrimitivesRoot"), "/client 不可用时应回退包根");
 });

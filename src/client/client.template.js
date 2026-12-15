@@ -501,15 +501,22 @@ window.__ModuleLoader__.load({
     }
 
     /* ============================================================== *
-     * 呈现层：优先复用官方 @deepseek-ai/dsh-client-ui-primitives
-     * （官方 ModelSelect 用的就是这套 atoms + 图标），取不到时退回
-     * 等价的原生元素，保证离线测试/旧宿主仍能渲染。
+     * 呈现层：优先复用官方 @deepseek-ai/dsh-client-ui-primitives/client
+     * （0.3.0-rc.2 将 primitives 改为动态插件包并推荐 /client 子路径），
+     * 取不到时回退包根导入，仍取不到则退回等价的原生元素，保证离线测试/旧宿主仍能渲染。
      * ============================================================== */
     var UI = null;
     try {
-      UI = require("@deepseek-ai/dsh-client-ui-primitives");
+      UI = require("@deepseek-ai/dsh-client-ui-primitives/client");
     } catch (error) {
       UI = null;
+    }
+    if (UI === null || UI === undefined) {
+      try {
+        UI = require("@deepseek-ai/dsh-client-ui-primitives");
+      } catch (error) {
+        UI = null;
+      }
     }
 
     function uiComponent(name) {
@@ -2113,9 +2120,10 @@ window.__ModuleLoader__.load({
     // 客户端 ctx 对属性访问按 inject 声明门禁：未声明的名字读一下就会抛
     // `cannot get property "<name>" without inject`，而 apply 抛错会让整个 client
     // boot 审计失败（一个插件失败 = 页面起不来）。也要声明服务方法间接读取的依赖：
-    // ModelDirectoryResolver 在冷创建目录时，以调用者 ctx 读取 remote.session。
-    // 若别的选择器已经创建目录，这条路径会被缓存跳过，掩盖缺少声明的问题。
-    var inject = ["slots", "sessions", "modelDirectories", "locale", "remote", "remote.session"];
+    // 0.3.0-rc.2 中 ModelDirectoryResolver 在冷创建目录时以调用者 ctx 读取
+    // remote.session、remote.models 与 remote.subagents；同时对齐官方 ModelSelect
+    // 声明 uiResponsive。若别的选择器已经创建目录，这条路径会被缓存跳过，掩盖缺少声明的问题。
+    var inject = ["slots", "sessions", "modelDirectories", "locale", "remote", "remote.session", "remote.models", "remote.subagents", "uiResponsive"];
 
     /* ==================================================================
      * 现场诊断（只读）
@@ -2715,7 +2723,9 @@ window.__ModuleLoader__.load({
               } catch (error) {
                 address = null;
               }
-              addressed = address !== undefined && address !== null;
+              // 0.3.0-rc.2 放行可续聊子代理（mode === "continuable"），由宿主 ModelDirectory
+              // 内部走 remote.subagents.selectModelByUser；其余子代理继续静默跳过。
+              addressed = address !== undefined && address !== null && address.mode !== "continuable";
               if (addressed) {
                 face.available = false;
                 face.reason = "subagent-session";
