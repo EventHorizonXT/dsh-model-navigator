@@ -224,6 +224,7 @@ export function buildCatalog(origin, options) {
         familyOrder: classification.order,
         familySource: classification.source,
         reasoning: model.reasoning,
+        badge: model.badge,
         favorite: favoriteKeys.has(JSON.stringify([ref.providerId, ref.modelId]))
       };
       provider.models.push(display);

@@ -92,20 +92,31 @@ export function resolveDraft(draft, state, catalogOptions = EMPTY_CATALOG_OPTION
   return { providerId, modelId, providerLabel: groupLabel, model, reasoning, effortId, fromDraft: valid && providerId === draft.providerId && modelId === draft.modelId };
 }
 
+/** DeepSeek 官方路由在模型默认档不是 off 时隐藏 off 档位（与宿主 0.3.0-rc.2 一致）。 */
+export const OFF_HIDDEN_PROVIDERS = ["deepseek-account", "deepseek-official"];
+
+/** 指定供应商是否隐藏非默认的 off 思维强度档位。 */
+export function hidesOffEffort(providerId) {
+  return typeof providerId === "string" && OFF_HIDDEN_PROVIDERS.includes(providerId);
+}
+
 /**
  * 第三级选项。宿主未公布 defaultEffort 时补一个显式的「供应商默认」项（提交时不带 effort）。
+ * DeepSeek 路由在 defaultEffort 不是 off 时跳过 off 档位。
  * 无 reasoning 元数据 → 返回空数组，界面应隐藏整个第三级。
  * @returns {Array<{key, effort: string|undefined, label, isDefault: boolean}>}
  */
-export function effortChoices(reasoning, providerDefaultLabel) {
+export function effortChoices(reasoning, providerDefaultLabel, providerId) {
   if (reasoning === null || reasoning === undefined) return [];
   const efforts = Array.isArray(reasoning.efforts) ? reasoning.efforts : [];
+  const hideOff = hidesOffEffort(providerId);
   const out = [];
   if (reasoning.defaultEffort === undefined) {
     out.push({ key: PROVIDER_DEFAULT_KEY, effort: undefined, label: providerDefaultLabel, isDefault: true });
   }
   for (let i = 0; i < efforts.length; i += 1) {
     const effort = efforts[i];
+    if (hideOff && effort.id === "off" && effort.id !== reasoning.defaultEffort) continue;
     out.push({
       key: "effort:" + effort.id,
       effort: effort.id,
@@ -118,12 +129,12 @@ export function effortChoices(reasoning, providerDefaultLabel) {
 
 /**
  * 切到某个模型时预选的档位：上次选过且模型仍提供就沿用，否则回到模型默认档。
- * 记录可能已过期（宿主撤掉了那一档），不能未经校验就拿去提交。
+ * 记录可能已过期（宿主撤掉了那一档，或当前路由已隐藏非默认 off），不能未经校验就拿去提交。
  */
-export function preferredEffort(reasoning, remembered) {
+export function preferredEffort(reasoning, remembered, providerId) {
   if (reasoning === null || reasoning === undefined) return undefined;
   const offered = typeof remembered === "string"
-    && effortChoices(reasoning, "").some((choice) => choice.effort === remembered);
+    && effortChoices(reasoning, "", providerId).some((choice) => choice.effort === remembered);
   return offered ? remembered : reasoning.defaultEffort;
 }
 

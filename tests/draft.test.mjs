@@ -2,12 +2,14 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import {
+  OFF_HIDDEN_PROVIDERS,
   PROVIDER_DEFAULT_KEY,
   baseSelectionKeyOf,
   buildSelection,
   createDraft,
   draftMatches,
   effortChoices,
+  hidesOffEffort,
   preferredEffort,
   resolveDraft
 } from "../src/core/draft.mjs";
@@ -130,4 +132,45 @@ test("preferredEffort：记住的档位仍在就沿用，否则回到模型默�
   assert.equal(preferredEffort(noDefault, "retired"), undefined, "没有默认档 = 供应商默认");
   assert.equal(preferredEffort(undefined, "low"), undefined, "模型没有档位");
   assert.equal(preferredEffort(null, "low"), undefined);
+});
+
+test("0.5.0：DeepSeek 路由隐藏非默认 off 档位，defaultEffort 为 off 或其他供应商时保留", () => {
+  assert.equal(hidesOffEffort("deepseek-account"), true);
+  assert.equal(hidesOffEffort("deepseek-official"), true);
+  assert.equal(hidesOffEffort("openai"), false);
+  assert.ok(OFF_HIDDEN_PROVIDERS.includes("deepseek-account"));
+
+  const withDefaultHigh = {
+    efforts: [{ id: "off", name: "关闭" }, { id: "low", name: "低" }, { id: "high", name: "高" }],
+    defaultEffort: "high"
+  };
+  assert.deepEqual(
+    effortChoices(withDefaultHigh, "供应商默认", "deepseek-account").map((c) => c.effort),
+    ["low", "high"]
+  );
+  assert.deepEqual(
+    effortChoices(withDefaultHigh, "供应商默认", "deepseek-official").map((c) => c.effort),
+    ["low", "high"]
+  );
+  assert.deepEqual(
+    effortChoices(withDefaultHigh, "供应商默认", "openai").map((c) => c.effort),
+    ["off", "low", "high"]
+  );
+
+  const defaultOff = {
+    efforts: [{ id: "off", name: "关闭" }, { id: "high", name: "高" }],
+    defaultEffort: "off"
+  };
+  assert.deepEqual(
+    effortChoices(defaultOff, "供应商默认", "deepseek-account").map((c) => c.effort),
+    ["off", "high"],
+    "off 本身是模型默认档时必须保留"
+  );
+
+  assert.equal(
+    preferredEffort(withDefaultHigh, "off", "deepseek-account"),
+    "high",
+    "已隐藏的 off 不得作为预选档位，应回退默认档"
+  );
+  assert.equal(preferredEffort(withDefaultHigh, "off", "openai"), "off");
 });
