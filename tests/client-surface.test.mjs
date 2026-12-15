@@ -363,15 +363,18 @@ function loadBundle(file, harness = makeHarness()) {
   assert.equal(loadCalls.length, 1, "bundle must register exactly one module");
   const registration = loadCalls[0];
   assert.equal(registration.id, "dsh-model-navigator");
+  const required = [];
   const require = (name) => {
+    required.push(name);
     if (name === "react") return harness.React;
     // 只有显式挂了 harness.ReactDOM 的用例才提供 react-dom：默认仍然是「平台种子表里
     // 没有 react-dom」，用来覆盖内联回退路径（见下面的两个浮层渲染测试）。
     if (name === "react-dom" && harness.ReactDOM !== undefined && harness.ReactDOM !== null) return harness.ReactDOM;
     // 同理：默认「平台种子里没有官方 atoms」，用例可显式提供以覆盖复用路径。
-    // 0.3.0-rc.2 推荐从 /client 子路径导入，保留包根作为旧宿主回退。
-    if (name === "@deepseek-ai/dsh-client-ui-primitives/client" && harness.PrimitivesClient !== undefined && harness.PrimitivesClient !== null) return harness.PrimitivesClient;
-    if (name === "@deepseek-ai/dsh-client-ui-primitives" && harness.Primitives !== undefined && harness.Primitives !== null) return harness.Primitives;
+    // 0.3.0-rc.2 推荐从 /client 子路径导入，保留包根作为旧宿主回退；
+    // 显式挂了 PrimitivesClient / Primitives（含 null/false）时原样返回，以便测试无效导出回退。
+    if (name === "@deepseek-ai/dsh-client-ui-primitives/client" && "PrimitivesClient" in harness) return harness.PrimitivesClient;
+    if (name === "@deepseek-ai/dsh-client-ui-primitives" && "Primitives" in harness) return harness.Primitives;
     throw new Error(`unexpected require(${JSON.stringify(name)})`);
   };
   const exports = registration.factory(require);
@@ -379,6 +382,7 @@ function loadBundle(file, harness = makeHarness()) {
   return {
     registration,
     exports,
+    required,
     window: sandbox.window,
     render: harness.render,
     document: harness.document,
@@ -603,23 +607,15 @@ function fakeCtx(options = {}) {
       },
     },
     sessions: { subagentAddress: () => undefined },
+    "remote.session": {},
+    "remote.models": {},
+    "remote.subagents": {},
     remote: {
-      get session() {
-        accesses.push("remote.session");
-        if (strict && !declared.has("remote.session")) throw new Error('cannot get property "remote.session" without inject');
-        return {};
-      },
-      get models() {
-        accesses.push("remote.models");
-        if (strict && !declared.has("remote.models")) throw new Error('cannot get property "remote.models" without inject');
-        return {};
-      },
-      get subagents() {
-        accesses.push("remote.subagents");
-        if (strict && !declared.has("remote.subagents")) throw new Error('cannot get property "remote.subagents" without inject');
-        return {};
-      },
+      get session() { return ctx["remote.session"]; },
+      get models() { return ctx["remote.models"]; },
+      get subagents() { return ctx["remote.subagents"]; },
     },
+    // fakeCtx 只模拟属性门禁；真实 Cordis 的激活等待语义由 verify-host.mjs 覆盖。
     uiResponsive: {},
     modelDirectories: {
       directoryFor: () => {
@@ -3051,10 +3047,21 @@ test("0.5.0：inject 声明 0.3.0-rc.2 完整服务依赖，冷启动可访问 r
   for (const dep of ["slots", "sessions", "modelDirectories", "locale", "remote", "remote.session", "remote.models", "remote.subagents", "uiResponsive"]) {
     assert.ok(exports.inject.includes(dep), `inject 必须声明 ${dep}`);
   }
-  const { ctx, registrations } = fakeCtx({ coldDirectory: true });
+  const { ctx, registrations, accesses } = fakeCtx({ coldDirectory: true });
   exports.apply(ctx);
   const face = registrations[0].options.inject("cold-030");
   assert.equal(face.available, true, JSON.stringify(face.lastError));
+  for (const dotted of ["remote.session", "remote.models", "remote.subagents"]) {
+    assert.ok(accesses.includes(dotted), `冷启动必须实际访问 ${dotted}`);
+    assert.equal(ctx[dotted], ctx.get(dotted), `Cordis 点分服务 ${dotted} 的属性访问与 ctx.get 应一致`);
+  }
+  assert.doesNotThrow(() => ctx.uiResponsive, "声明 uiResponsive 后可读取 ctx.uiResponsive");
+
+  // 缺 uiResponsive 时必须受属性门禁拦截
+  const missingResponsive = fakeCtx({
+    declared: exports.inject.filter((name) => name !== "uiResponsive"),
+  });
+  assert.throws(() => missingResponsive.ctx.uiResponsive, /cannot get property "uiResponsive" without inject/);
 
   // 缺 remote.models 时冷启动必须被门禁拦截
   const missingModels = fakeCtx({
@@ -3078,42 +3085,142 @@ test("0.5.0：inject 声明 0.3.0-rc.2 完整服务依赖，冷启动可访问 r
 });
 
 test("0.5.0：可续聊子代理（mode=continuable）可解析目录并切换模型，其余子代理继续静默跳过", async () => {
-  const { exports, render } = loadBundle(CLIENT);
+  const { exports, render, window } = loadBundle(CLIENT);
   let currentAddress = { mode: "continuable", parentSessionId: "root" };
+  let directoryForCalls = 0;
   const { ctx, registrations, selectCalls } = fakeCtx();
+  const origDirectoryFor = ctx.modelDirectories.directoryFor;
+  ctx.modelDirectories.directoryFor = (...args) => {
+    directoryForCalls += 1;
+    return origDirectoryFor(...args);
+  };
   ctx.sessions.subagentAddress = () => currentAddress;
   exports.apply(ctx);
 
   const continuableFace = registrations[0].options.inject("child-continuable");
   assert.equal(continuableFace.available, true);
   assert.ok(continuableFace.directory !== null);
+  assert.equal(directoryForCalls, 1);
+  const continuableTree = render(registrations[0].component({ ...continuableFace, t: (k) => k, locked: false }));
+  assert.ok(findElement(continuableTree, (n) => n.props.className === "dsmn_trigger"), "可续聊子代理应正常渲染触发器");
+  assert.equal(window.__DSMN_DIAG__.composer.subagentSkips, 0, "可续聊子代理不应计入 subagentSkips");
   const outcome = await continuableFace.select({ provider: "deepseek-account", model: "deepseek-chat" });
   assert.equal(outcome.ok, true);
   assert.equal(selectCalls.length, 1);
 
-  currentAddress = { mode: "one-shot", parentSessionId: "root" };
-  const nonContinuableFace = registrations[0].options.inject("child-ephemeral");
-  assert.equal(nonContinuableFace.available, false);
-  assert.equal(nonContinuableFace.reason, "subagent-session");
-  assert.equal(render(registrations[0].component({ ...nonContinuableFace, t: (k) => k })), null);
+  const skippedCases = [
+    ["child-ephemeral", { mode: "one-shot", parentSessionId: "root" }],
+    ["child-empty-obj", {}],
+    ["child-null-mode", { mode: null }],
+  ];
+  let expectedSkips = 0;
+  for (const [sid, addr] of skippedCases) {
+    currentAddress = addr;
+    const beforeCalls = directoryForCalls;
+    const nonContinuableFace = registrations[0].options.inject(sid);
+    assert.equal(nonContinuableFace.available, false, `${sid} 不应可用`);
+    assert.equal(nonContinuableFace.reason, "subagent-session", `${sid} reason 必须为 subagent-session`);
+    assert.equal(nonContinuableFace.directory, null, `${sid} 不得保留 directory`);
+    assert.equal(directoryForCalls, beforeCalls, `${sid} 不得调用 modelDirectories.directoryFor`);
+    assert.equal(await nonContinuableFace.select({ provider: "deepseek-account", model: "deepseek-chat" }), false, `${sid} select 必须返回 false`);
+    assert.equal(render(registrations[0].component({ ...nonContinuableFace, t: (k) => k })), null, `${sid} 必须静默渲染 null`);
+    expectedSkips += 1;
+    assert.equal(window.__DSMN_DIAG__.composer.subagentSkips, expectedSkips);
+  }
 });
 
-test("0.5.0：优先加载 @deepseek-ai/dsh-client-ui-primitives/client，缺失时回退包根", () => {
-  const harness = makeHarness();
-  harness.PrimitivesClient = {
-    MenuSurface(props) { return harness.React.createElement("div", { ...props, "data-atom": "PrimitivesClient" }, props.children); },
+test("0.5.0：resolve() 多次调用在目录失败与子代理状态之间切换时正确清理与恢复", async () => {
+  const { exports, window } = loadBundle(CLIENT);
+  let currentAddress = undefined;
+  let shouldThrow = true;
+  const { ctx, registrations, selectCalls } = fakeCtx();
+  const origDirectoryFor = ctx.modelDirectories.directoryFor;
+  ctx.modelDirectories.directoryFor = (...args) => {
+    if (shouldThrow) throw new Error("catalog boot failed");
+    return origDirectoryFor(...args);
   };
+  ctx.sessions.subagentAddress = () => currentAddress;
+  exports.apply(ctx);
+
+  // 1) 先目录失败记 lastError，再切为非可续聊子代理时必须清空 lastError 与 directory
+  const faceA = registrations[0].options.inject("session-err-to-subagent");
+  assert.equal(faceA.available, false);
+  assert.equal(faceA.reason, "directory-unavailable");
+  assert.match(String(faceA.lastError), /catalog boot failed/);
+
+  currentAddress = { mode: "one-shot", parentSessionId: "root" };
+  assert.equal(faceA.resolve(), false);
+  assert.equal(faceA.available, false);
+  assert.equal(faceA.reason, "subagent-session");
+  assert.equal(faceA.directory, null);
+  assert.equal(faceA.lastError, null, "切到 subagent-session 时必须清空陈旧的 lastError");
+  assert.equal(window.__DSMN_DIAG__.composer.lastError, null);
+
+  // 2) 先 subagent-session，再切为可续聊子代理时必须能正常恢复目录并提交选择
+  shouldThrow = false;
+  currentAddress = { mode: "one-shot", parentSessionId: "root" };
+  const faceB = registrations[0].options.inject("session-subagent-to-continuable");
+  assert.equal(faceB.available, false);
+  assert.equal(faceB.reason, "subagent-session");
+  assert.equal(faceB.directory, null);
+
+  currentAddress = { mode: "continuable", parentSessionId: "root" };
+  assert.equal(faceB.resolve(), true);
+  assert.equal(faceB.available, true);
+  assert.equal(faceB.reason, null);
+  assert.ok(faceB.directory !== null);
+  assert.equal(faceB.lastError, null);
+  const res = await faceB.select({ provider: "deepseek-account", model: "deepseek-chat" });
+  assert.equal(res.ok, true);
+  assert.equal(selectCalls.length, 1);
+});
+
+test("0.5.0：优先加载 @deepseek-ai/dsh-client-ui-primitives/client，缺失或无效导出时回退包根与原生元素", () => {
+  // 1) /client 命中时直接使用（含 null-prototype ESM namespace 形状），且不再 require 包根
+  const harness = makeHarness();
+  const esmClient = Object.create(null);
+  esmClient.MenuSurface = function MenuSurface(props) {
+    return harness.React.createElement("div", { ...props, "data-atom": "PrimitivesClient" }, props.children);
+  };
+  harness.PrimitivesClient = esmClient;
   harness.Primitives = {
     MenuSurface(props) { return harness.React.createElement("div", { ...props, "data-atom": "PrimitivesRoot" }, props.children); },
   };
   const f = navigatorFixture({ directory: staticDirectory(TWO_PROVIDER_SNAPSHOT()), t: (k) => k }, harness);
   const opened = f.open();
   assert.ok(findElement(opened, (n) => n.props["data-atom"] === "PrimitivesClient"), "应优先使用 /client 子路径导出");
+  assert.ok(f.required.includes("@deepseek-ai/dsh-client-ui-primitives/client"));
+  assert.ok(!f.required.includes("@deepseek-ai/dsh-client-ui-primitives"), "/client 命中时不得回退加载包根");
 
-  const fallbackHarness = makeHarness();
-  fallbackHarness.Primitives = {
-    MenuSurface(props) { return fallbackHarness.React.createElement("div", { ...props, "data-atom": "PrimitivesRoot" }, props.children); },
+  // 2) /client 抛错不可用时回退包根
+  const throwHarness = makeHarness();
+  throwHarness.Primitives = {
+    MenuSurface(props) { return throwHarness.React.createElement("div", { ...props, "data-atom": "PrimitivesRoot" }, props.children); },
   };
-  const fallback = navigatorFixture({ directory: staticDirectory(TWO_PROVIDER_SNAPSHOT()), t: (k) => k }, fallbackHarness);
-  assert.ok(findElement(fallback.open(), (n) => n.props["data-atom"] === "PrimitivesRoot"), "/client 不可用时应回退包根");
+  const throwFallback = navigatorFixture({ directory: staticDirectory(TWO_PROVIDER_SNAPSHOT()), t: (k) => k }, throwHarness);
+  assert.ok(findElement(throwFallback.open(), (n) => n.props["data-atom"] === "PrimitivesRoot"), "/client 抛错时应回退包根");
+
+  // 3) /client 不抛错但返回 null / false 等非对象值时回退包根
+  for (const invalid of [null, false, "", 0]) {
+    const invalidHarness = makeHarness();
+    invalidHarness.PrimitivesClient = invalid;
+    invalidHarness.Primitives = {
+      MenuSurface(props) { return invalidHarness.React.createElement("div", { ...props, "data-atom": "PrimitivesRoot" }, props.children); },
+    };
+    const invalidFallback = navigatorFixture({ directory: staticDirectory(TWO_PROVIDER_SNAPSHOT()), t: (k) => k }, invalidHarness);
+    assert.ok(
+      findElement(invalidFallback.open(), (n) => n.props["data-atom"] === "PrimitivesRoot"),
+      `/client 返回 ${JSON.stringify(invalid)} 时应回退包根`,
+    );
+  }
+
+  // 4) /client 与包根均返回非对象无效导出时，退回原生 div 正常渲染
+  const bothInvalidHarness = makeHarness();
+  bothInvalidHarness.PrimitivesClient = false;
+  bothInvalidHarness.Primitives = "";
+  const nativeFallback = navigatorFixture({ directory: staticDirectory(TWO_PROVIDER_SNAPSHOT()), t: (k) => k }, bothInvalidHarness);
+  const nativeMenu = findElement(nativeFallback.open(), (n) => n.props.role === "menu");
+  assert.ok(nativeMenu, "两者皆无效时必须退回原生菜单容器");
+  assert.equal(nativeMenu.type, "div");
+  assert.equal(nativeMenu.props["data-atom"], undefined);
 });
