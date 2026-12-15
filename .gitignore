@@ -7,3 +7,4 @@ lib/client.with-embeds.js
 .env.*
 .agents/
 .codex/
+.worktrees/
