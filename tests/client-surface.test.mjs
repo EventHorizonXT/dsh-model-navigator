@@ -71,6 +71,9 @@ function makeHarness(overrides = {}) {
     return currentHooks[index];
   }
 
+  const pendingEffects = [];
+  let renderDepth = 0;
+
   const React = {
     createElement(type, props, ...children) {
       const next = props === null || props === undefined ? {} : { ...props };
@@ -84,18 +87,14 @@ function makeHarness(overrides = {}) {
       return fn();
     },
     useEffect(fn, deps) {
-      // 真的执行副作用（带依赖比较与清理），这样「外部点击 / Esc 取消」也能被离线测到
+      // 模拟真实 React：渲染期只排队，提交（含 onCommit 回填 ref）后再执行副作用与清理，
+      // 这样「首帧聚焦 / 外部点击 / Esc 取消」都能在离线测试里按真实时序验证。
       const index = cursor.index;
       cursor.index += 1;
-      const prev = currentHooks[index];
+      const hooks = currentHooks;
+      const prev = hooks[index];
       if (prev !== undefined && prev.hooks === true && sameDeps(prev.deps, deps)) return;
-      if (prev !== undefined && prev.hooks === true && typeof prev.cleanup === "function") prev.cleanup();
-      const cleanup = fn();
-      currentHooks[index] = {
-        hooks: true,
-        deps: Array.isArray(deps) ? deps.slice() : deps,
-        cleanup: typeof cleanup === "function" ? cleanup : undefined,
-      };
+      pendingEffects.push({ hooks, index, fn, deps });
     },
     useRef(initial) {
       return slot({ current: initial }).value;
@@ -138,14 +137,10 @@ function makeHarness(overrides = {}) {
   React.Component = Component;
   const classInstances = new Map();
 
-  /**
-   * 渲染一棵元素树，真正调用函数组件（因此 hook 会按真实顺序执行）。
-   * 元素里的 ref 不参与渲染，只回报给调用方，便于排查。
-   */
-  function render(node, key) {
+  function renderNode(node, key) {
     const base = key === undefined ? "root" : key;
     if (node === null || node === undefined || node === false || node === true) return null;
-    if (Array.isArray(node)) return node.map((child, index) => render(child, base + "/" + index));
+    if (Array.isArray(node)) return node.map((child, index) => renderNode(child, base + "/" + index));
     if (typeof node !== "object") return node;
     const { type, props } = node;
     if (typeof type === "function" && type.prototype !== undefined && type.prototype.isReactComponent) {
@@ -157,13 +152,15 @@ function makeHarness(overrides = {}) {
         classInstances.set(instanceKey, inst);
       }
       inst.props = props;
+      const savedEffects = pendingEffects.length;
       try {
-        return render(inst.render(), instanceKey);
+        return renderNode(inst.render(), instanceKey);
       } catch (error) {
+        pendingEffects.length = savedEffects;
         if (typeof type.getDerivedStateFromError !== "function") throw error;
         inst.state = { ...inst.state, ...type.getDerivedStateFromError(error) };
         if (typeof inst.componentDidCatch === "function") inst.componentDidCatch(error);
-        return render(inst.render(), instanceKey);
+        return renderNode(inst.render(), instanceKey);
       }
     }
     if (typeof type === "function") {
@@ -176,13 +173,51 @@ function makeHarness(overrides = {}) {
       } finally {
         cursor.element = outer;
       }
-      return render(element, instanceKey);
+      return renderNode(element, instanceKey);
     }
-    const children = props.children === undefined ? [] : props.children.map((child, index) => render(child, base + "/" + index));
+    const children = props.children === undefined ? [] : props.children.map((child, index) => renderNode(child, base + "/" + index));
     return { type, props, children };
   }
 
-  return { React, render, document: createFakeDocument() };
+  const harness = { React, render: null, document: createFakeDocument(), onCommit: overrides.onCommit || null };
+
+  function flushEffects(tree) {
+    if (typeof harness.onCommit === "function") harness.onCommit(tree);
+    const batch = pendingEffects.splice(0, pendingEffects.length);
+    for (const item of batch) {
+      const prev = item.hooks[item.index];
+      if (prev !== undefined && prev.hooks === true && typeof prev.cleanup === "function") prev.cleanup();
+      const cleanup = item.fn();
+      item.hooks[item.index] = {
+        hooks: true,
+        deps: Array.isArray(item.deps) ? item.deps.slice() : item.deps,
+        cleanup: typeof cleanup === "function" ? cleanup : undefined,
+      };
+    }
+  }
+
+  /**
+   * 渲染一棵元素树，真正调用函数组件（因此 hook 会按真实顺序执行），
+   * 并在顶层提交后按 React 时序执行 onCommit 与 useEffect。
+   */
+  function render(node, key) {
+    const isRoot = renderDepth === 0;
+    renderDepth += 1;
+    let result;
+    try {
+      result = renderNode(node, key);
+    } catch (error) {
+      renderDepth -= 1;
+      if (isRoot) pendingEffects.length = 0;
+      throw error;
+    }
+    renderDepth -= 1;
+    if (isRoot) flushEffects(result);
+    return result;
+  }
+
+  harness.render = render;
+  return harness;
 }
 
 /** 依赖数组比较（与 React 相同的逐项 Object.is 语义）。 */
@@ -315,9 +350,20 @@ function matchesSelector(node, selector) {
   return true;
 }
 
-/** 样式表里所有 dsmn- 类都在这里登记，避免样式与组件选择器漂移。 */
-function styleTextOf(document) {
-  return document.appended
+/** 从 bundle 注册元信息（0.3.0 meta.stylesheets）提取样式文本；保留对旧 fake document 参数的兼容。 */
+function styleTextOf(source) {
+  const reg = source && typeof source.moduleRegistration?.meta === "function"
+    ? source.moduleRegistration
+    : source && typeof source.registration?.meta === "function"
+      ? source.registration
+      : source;
+  if (reg && typeof reg.meta === "function") {
+    const sheets = reg.meta()?.stylesheets || {};
+    return Object.values(sheets)
+      .map((desc) => (typeof desc.text === "function" ? desc.text({ asset: (ref) => ref }) : ""))
+      .join("\n");
+  }
+  return (source?.appended || [])
     .filter((node) => node.tagName === "STYLE")
     .map((node) => node.textContent)
     .join("\n");
@@ -729,7 +775,7 @@ function depthRows(tree, out = []) {
 }
 
 test("apply() registers the model seat at priority -20, with id/locale", () => {
-  const { exports, document: fakeDocument } = loadBundle(CLIENT);
+  const { registration, exports, document: fakeDocument, window } = loadBundle(CLIENT);
   const { ctx, registrations, slotInjectCalls, localeRegistrations, accesses } = fakeCtx();
   exports.apply(ctx);
 
@@ -754,15 +800,18 @@ test("apply() registers the model seat at priority -20, with id/locale", () => {
   assert.equal(settings.options.order, 40);
   assert.equal(settings.options.locale, "model-navigator");
   assert.equal(typeof settings.component, "function");
-  // 样式：自己插一个 <style data-plugin="dsh-model-navigator">（该版本没有 ctx.styles 服务）
-  assert.equal(fakeDocument.appended.length, 1, "styles must be inserted exactly once");
-  const styleTag = fakeDocument.appended[0];
-  assert.equal(styleTag.tagName, "STYLE");
-  assert.equal(styleTag.getAttribute("data-plugin"), "dsh-model-navigator", "宿主按 data-plugin 记账/清理");
-  const css = styleTextOf(fakeDocument);
-  assert.ok(css.includes(".dsmn_trigger{"), "样式必须真的写进标签里");
+
+  // 样式：0.3.0-rc.2 改为由模块 meta.stylesheets 交宿主 DocumentStyles 托管，不在 apply() 手工插 <style>
+  assert.equal(fakeDocument.appended.length, 0, "apply() 不得再手工向 document.head 插入 <style>");
+  assert.equal(typeof registration.meta, "function", "模块必须导出 meta() 以声明 stylesheets");
+  const sheets = registration.meta()?.stylesheets;
+  assert.ok(sheets && typeof sheets["src/client/model-navigator.css"]?.text === "function", "必须声明 src/client/model-navigator.css");
+  const css = sheets["src/client/model-navigator.css"].text({ asset: (ref) => ref });
+  assert.ok(css.includes(".dsmn_trigger{"), "样式必须包含 .dsmn_trigger 规则");
   assert.ok(css.includes("--dsw-alias-"), "styles must use theme aliases");
   assert.ok(!css.includes("!important"), "styles must not fight other plugins");
+  assert.equal(window.__DSMN_DIAG__.styles.mode, "meta", "DIAG.styles.mode 必须标记为 meta");
+  assert.ok(window.__DSMN_DIAG__.styles.length > 0, "DIAG.styles.length 必须记录样式长度");
   assert.equal(localeRegistrations.length, 1);
   assert.equal(localeRegistrations[0][0], "model-navigator");
 
@@ -775,11 +824,6 @@ test("apply() registers the model seat at priority -20, with id/locale", () => {
     );
   }
   assert.ok(exports.inject.includes("locale"), "locale 必须声明：apply 与组件都要用它");
-
-  // 卸载路径：effect 的清理函数必须把标签移除
-  assert.equal(fakeDocument.removed.length, 0);
-  styleTag.remove();
-  assert.equal(fakeDocument.appended.length, 0, "dispose 后不应留下样式标签");
 });
 
 test("客户端 ctx 门禁自检：未声明的服务名必须抛错，且 apply 不会把异常抛给宿主", () => {
@@ -1647,7 +1691,7 @@ function navigatorFixture(overrides = {}, harness = makeHarness(), ctxOptions = 
   const expandProviders = (...ids) => face.store.patch({ collapsedProviders: Object.fromEntries(ids.map(id => [id, false])) });
   /** 「不可用」分组默认折叠；展开（写进偏好，与点标题一致）后返回该分组。 */
   const openUnavailable = () => { face.store.patch({ showUnavailable: true }); return sectionOf(openModels(), "unavailable"); };
-  return { ...bundle, ...context, harness, registration, face, props, draw, trigger, open, openModels, chooseChat, expandProviders, openUnavailable };
+  return { ...bundle, ...context, harness, moduleRegistration: bundle.registration, registration, face, props, draw, trigger, open, openModels, chooseChat, expandProviders, openUnavailable };
 }
 
 /** 等几轮微任务（select 的 Promise 结算 + focusLater）。 */
@@ -1701,16 +1745,25 @@ function attachFocusRefs(tree, log) {
   return nodes;
 }
 
-/** 给触发器、浮层与搜索框装上假 DOM，然后触发一次定位，让浮层进入「已定位」状态。 */
-function placeMenu(f, tree, log) {
-  findElement(tree, n => n.props.className === "dsmn_trigger").props.ref.current = {
-    getBoundingClientRect: () => ({ left: 500, right: 600, top: 600, bottom: 630 }),
-    focus() { log.push("trigger"); },
+/** 模拟 React 提交阶段回填 trigger / menu / search / 行按钮的 ref，供首帧聚焦测试真实触发 focus()。 */
+function placeMenu(f, log) {
+  let latestItems = [];
+  f.harness.onCommit = (tree) => {
+    const trig = findElement(tree, (n) => n.props.className === "dsmn_trigger");
+    if (trig !== null && trig.props.ref && trig.props.ref.current === null) {
+      trig.props.ref.current = { focus() { log.push("trigger"); } };
+    }
+    const menu = findElement(tree, (n) => n.props.className === "dsmn_menu");
+    if (menu !== null && menu.props.ref && menu.props.ref.current === null) {
+      menu.props.ref.current = { parentNode: f.document.body || null };
+    }
+    const input = findElement(tree, (n) => n.props.role === "searchbox");
+    if (input !== null && input.props.ref && input.props.ref.current === null) {
+      input.props.ref.current = { label: "search", value: "", focus() { log.push("search"); } };
+    }
+    latestItems = attachFocusRefs(tree, log);
   };
-  findElement(tree, n => n.props.className === "dsmn_menu").props.ref.current = { offsetWidth: 300, offsetHeight: 200 };
-  const input = findElement(tree, n => n.props.role === "searchbox");
-  if (input !== null) input.props.ref.current = { label: "search", value: "", focus() { log.push("search"); } };
-  f.window.dispatch("resize");
+  return () => latestItems;
 }
 
 test("owner locked state reaches the trigger and prevents submission", () => {
@@ -2430,28 +2483,68 @@ test("0.3.3 回归：搜索清除按钮有自己的无障碍名称，不再借�
   assert.equal(findElement(f.draw(), n => n.props.className === "dsmn_searchClear"), null);
 });
 
-test("0.4.0：浮层与官方一致右对齐触发器、出现在上方 8px，四周 12px 夹紧；缩放/滚动重算，关闭后释放监听", () => {
+test("0.5.0：CSS Anchor Positioning 替代 JS 定位，材质隔离、窗口拖动排除与首帧可见", () => {
   const f = navigatorFixture();
-  f.window.innerWidth = 1200;
-  f.window.innerHeight = 800;
-  let rect = { left: 300, right: 400, top: 600, bottom: 630 };
   const tree = f.open();
-  const menuStyle = () => findElement(f.draw(), n => n.props.className === "dsmn_menu").props.style;
-  assert.equal(menuStyle().visibility, "hidden", "定位前用 visibility:hidden 测量");
-  findElement(tree, n => n.props.className === "dsmn_trigger").props.ref.current = { getBoundingClientRect: () => rect };
-  findElement(tree, n => n.props.className === "dsmn_menu").props.ref.current = { offsetWidth: 300, offsetHeight: 200 };
-  f.window.dispatch("resize");
-  assert.deepEqual(plain(menuStyle()), { left: 100, top: 392 }, "x = right - width，y = top - 8 - height");
-  rect = { left: 1200, right: 1300, top: 150, bottom: 180 };
-  f.window.dispatch("scroll");
-  assert.deepEqual(plain(menuStyle()), { left: 888, top: 12 }, "右边与上边各留 12px");
-  const unchanged = menuStyle();
-  f.window.dispatch("scroll");
-  assert.equal(menuStyle(), unchanged, "位置不变时不产生新的 style 对象");
-  f.trigger().props.onClick();
-  f.draw();
-  assert.equal((f.window.listeners.get("resize") || []).length, 0, "关闭后必须移除 resize 监听");
-  assert.equal((f.window.listeners.get("scroll") || []).length, 0, "关闭后必须移除 scroll 监听");
+  const trigger = findElement(tree, (n) => n.props.className === "dsmn_trigger");
+  const menu = findElement(tree, (n) => n.props.className === "dsmn_menu");
+  assert.ok(trigger.props.style && trigger.props.style["--dsh-model-anchor"], "触发器必须设置 CSS anchor 变量");
+  assert.equal(menu.props.style["--dsh-model-anchor"], trigger.props.style["--dsh-model-anchor"], "菜单与触发器必须共用同一锚点名");
+  assert.equal(menu.props.style.visibility, undefined, "CSS Anchor 首帧可见，无需隐藏测量");
+  assert.equal(menu.props["data-model-menu"], "");
+  assert.equal(menu.props["data-window-drag-exclude"], "", "无 MenuSurface 回退 div 时必须显式排除 macOS 拖动区域");
+  assert.equal((f.window.listeners.get("resize") || []).length, 0, "打开菜单不得注册 window resize 监听");
+  assert.equal((f.window.listeners.get("scroll") || []).length, 0, "打开菜单不得注册 window scroll 监听");
+
+  // 走官方 MenuSurface 时自带 data-menu-material 拖动排除，不得重复添加 data-window-drag-exclude
+  const surfaceHarness = makeHarness();
+  let surfaceProps = null;
+  surfaceHarness.PrimitivesClient = {
+    MenuSurface(p) {
+      surfaceProps = p;
+      return surfaceHarness.React.createElement("div", { ...p, "data-menu-material": "translucent" }, p.children);
+    },
+  };
+  const withSurface = navigatorFixture({}, surfaceHarness);
+  const surfaceTree = withSurface.open();
+  const surfaceTrigger = findElement(surfaceTree, (n) => n.props.className === "dsmn_trigger");
+  assert.ok(surfaceProps, "应渲染官方 MenuSurface");
+  assert.equal(surfaceProps["data-model-menu"], "");
+  assert.equal(surfaceProps.style["--dsh-model-anchor"], surfaceTrigger.props.style["--dsh-model-anchor"]);
+  assert.equal("data-window-drag-exclude" in surfaceProps, false, "走官方 MenuSurface 时不得重复添加 data-window-drag-exclude");
+
+  const css = styleTextOf(f);
+  const triggerRule = cssRule(css, ".dsmn_trigger");
+  const menuRule = cssRule(css, ".dsmn_menu");
+  assert.match(triggerRule, /anchor-name:var\(--dsh-model-anchor\)/);
+  assert.match(triggerRule, /max-width:360px/);
+  assert.ok(!triggerRule.includes("45cqw"), "固定 360px 以确保 composer 窄窗折叠图标正确测算");
+  assert.match(menuRule, /position-anchor:var\(--dsh-model-anchor\)/);
+  assert.match(menuRule, /top:max\(12px,var\(--dsh-frame-overlay-top,12px\)\)/);
+  assert.match(menuRule, /right:anchor\(right\)/);
+  assert.match(menuRule, /bottom:calc\(anchor\(top\) \+ 8px\)/);
+  assert.match(menuRule, /100dvh/);
+  assert.ok(!menuRule.includes("backdrop-filter"), "backdrop-filter 只能落在 :not([data-menu-material]) 回退规则里");
+  assert.ok(!menuRule.includes("background:"), "background 只能落在 :not([data-menu-material]) 回退规则里");
+  assert.ok(!menuRule.includes("border-radius:"), "border-radius 只能落在 :not([data-menu-material]) 回退规则里");
+  assert.match(menuRule, /(?:^|;)border:0(?:;|$)/, "外层 .dsmn_menu 默认 border:0，避免与 MenuSurface 叠绘");
+  const fallbackRule = cssRule(css, ".dsmn_menu:not([data-menu-material])");
+  assert.match(fallbackRule, /backdrop-filter:var\(--dsw-menu-backdrop-filter\)/);
+  assert.match(fallbackRule, /background:/);
+  assert.match(fallbackRule, /border:/);
+  assert.match(fallbackRule, /border-radius:/);
+  assert.match(cssRule(css, ".dsmn_menu[data-pane=root],.dsmn_menu[data-pane=detail]"), /width:min\(240px,calc\(100vw - 24px\)\)/);
+  const groupsRule = cssRule(css, ".dsmn_groups:not([hidden])");
+  assert.match(groupsRule, /min-height:0/);
+  assert.match(groupsRule, /overflow-x:hidden/);
+  assert.match(groupsRule, /overflow-y:auto/);
+  assert.ok(css.includes(".dsmn_badgedName{"), "必须包含 .dsmn_badgedName 规则");
+  assert.ok(css.includes(".dsmn_badgedNameText{"), "必须包含 .dsmn_badgedNameText 规则");
+  assert.ok(css.includes(".dsmn_badge{"), "必须包含 .dsmn_badge 规则");
+  assert.ok(
+    css.includes("@media (pointer:coarse){.dsmn_searchRow .dsmn_search{font-size:16px}}"),
+    "触屏设备下搜索框字号应为 16px 以防自动缩放",
+  );
 });
 
 /* ================================================================== *
@@ -2532,16 +2625,16 @@ test("0.3.3：星标与 › 不进方向键序列，↓ 在模型之间移动", 
   assert.equal(focused[focused.length - 1], models[1].node, "↓ 落到下一个模型行而不是第一行的星标");
 });
 
-test("0.4.0：焦点等定位完成；不可寻址时打开直接进模型页并聚焦搜索框；↑/↓ 只移动高亮，Enter 选择", () => {
+test("0.5.0：不可寻址时打开直接进模型页并在首帧聚焦搜索框；↑/↓ 只移动高亮，Enter 选择", () => {
   const f = navigatorFixture({ directory: staticDirectory(searchable({ ...SNAPSHOT, current: null })) });
+  f.document.body = { tagName: "BODY" };
   f.expandProviders("deepseek-account", "vendor-b");
   const log = [];
+  placeMenu(f, log);
   let tree = f.open();
   assert.equal(paneOf(tree), "model", "没有当前选择时与官方一样直接进模型页");
-  assert.deepEqual(log, [], "浮层定位前是 visibility:hidden，不能提前 focus");
-  placeMenu(f, tree, log);
-  tree = f.draw();
-  assert.deepEqual(log, ["search"], "定位完成后聚焦搜索框");
+  assert.deepEqual(log, ["search"], "CSS Anchor 首帧即可见，打开后直接聚焦搜索框");
+  assert.equal(f.window.__DSMN_DIAG__.dom.panelAncestorSlot, "body", "打开时轻量副作用应记录浮层父节点");
 
   const search = findElement(tree, n => n.props.role === "searchbox").props.ref.current;
   const press = (key) => findElement(tree, n => n.props.className === "dsmn_root").props.onKeyDown(keyEvent(key, search));
@@ -2794,7 +2887,7 @@ function cssRule(css, selector) {
 const cssNumber = (body, property) => Number(new RegExp(`(?:^|;)${property}:(\\d+)`).exec(body)?.[1]);
 
 test("0.4.0 层级：供应商、模型、家族、分区标题的字号逐级递减，颜色互不相同", () => {
-  const css = styleTextOf(navigatorFixture({ directory: staticDirectory(SNAPSHOT) }).document);
+  const css = styleTextOf(navigatorFixture({ directory: staticDirectory(SNAPSHOT) }));
   const provider = cssRule(css, ".dsmn_providerToggle");
   const family = cssRule(css, ".dsmn_groupToggle");
   const section = cssRule(css, ".dsmn_menuGroupLabel");
@@ -2809,7 +2902,7 @@ test("0.4.0 层级：供应商、模型、家族、分区标题的字号逐级�
 });
 
 test("0.4.0 层级：「不可用」不是供应商，用分区标题的字阶并与上方分隔", () => {
-  const css = styleTextOf(navigatorFixture({ directory: staticDirectory(SNAPSHOT) }).document);
+  const css = styleTextOf(navigatorFixture({ directory: staticDirectory(SNAPSHOT) }));
   const toggle = cssRule(css, ".dsmn_section[data-section=unavailable] .dsmn_providerToggle");
   assert.equal(cssNumber(toggle, "font-size"), 11);
   assert.match(toggle, /color:var\(--dsw-alias-label-caption\)/);
@@ -2837,7 +2930,7 @@ test("0.4.0 层级：半透明菜单上标题不吸顶，官方 MenuGroup 存在
   assert.equal(textOf(label), "favorites");
   assert.equal(officialGroups, 0);
   assert.equal(stickyObservers, 0);
-  assert.ok(!styleTextOf(f.document).includes("position:sticky"), "吸顶后滚过的行会透出来和标题重叠");
+  assert.ok(!styleTextOf(f).includes("position:sticky"), "吸顶后滚过的行会透出来和标题重叠");
 });
 
 test("0.4.0 层级：缩进由行前实际的标题层数决定", () => {
@@ -2936,8 +3029,8 @@ test("0.4.0 层级：折叠箭头始终是同一个节点，由样式旋转", ()
   const all = glyphs(f.openModels());
   assert.ok(all.length > 2);
   assert.deepEqual([...new Set(all)], ["›"], "展开和折叠用同一个图标");
-  assert.match(styleTextOf(f.document), /\.dsmn_providerToggle\[aria-expanded=true\] \.dsmn_groupChevron[^{]*\{transform:rotate\(90deg\)/);
-  assert.match(styleTextOf(f.document), /prefers-reduced-motion:reduce\)\{\.dsmn_groupChevron\{transition:none/);
+  assert.match(styleTextOf(f), /\.dsmn_providerToggle\[aria-expanded=true\] \.dsmn_groupChevron[^{]*\{transform:rotate\(90deg\)/);
+  assert.match(styleTextOf(f), /prefers-reduced-motion:reduce\)\{\.dsmn_groupChevron\{transition:none/);
 });
 
 test("0.4.0 层级：高亮覆盖整行（含星标与 ›），星标列对齐", () => {
@@ -2945,7 +3038,7 @@ test("0.4.0 层级：高亮覆盖整行（含星标与 ›），星标列对齐"
   const rows = collectElements(f.openModels(), n => n.props["data-active"] === "true");
   assert.equal(rows.length, 1);
   assert.match(textOf(rows[0]), /Hy4 preview/);
-  const css = styleTextOf(f.document);
+  const css = styleTextOf(f);
   assert.match(cssRule(css, ".dsmn_modelRow[data-active=true]"), /interactive-bg-hover/);
   assert.match(css, /\.dsmn_modelRow\[data-active=true\] \.dsmn_pin/, "键盘高亮时也显示星标");
   assert.match(cssRule(css, ".dsmn_pin:last-child"), /margin-right:26px/, "没有 › 的行要给它留位");
@@ -2966,8 +3059,8 @@ test("0.4.0 层级：显示名与 ID 只差大小写时不重复一行，完整 
 });
 
 test("0.4.0 层级：模型页定宽，搜索框铺满整行", () => {
-  const css = styleTextOf(navigatorFixture({ directory: staticDirectory(SNAPSHOT) }).document);
-  assert.match(css, /\.dsmn_menu\[data-pane=model\]\{width:min\(400px,100vw - 32px\)\}/, "菜单靠右定位，内容宽度一变就会在光标下横移");
+  const css = styleTextOf(navigatorFixture({ directory: staticDirectory(SNAPSHOT) }));
+  assert.match(css, /\.dsmn_menu\[data-pane=model\]\{width:min\(400px,calc\(100vw - 24px\)\)\}/, "菜单靠右定位，内容宽度一变就会在光标下横移");
   const search = cssRule(css, ".dsmn_searchRow .dsmn_search");
   assert.match(search, /box-sizing:border-box/);
   assert.match(search, /width:100%/);
@@ -3223,4 +3316,129 @@ test("0.5.0：优先加载 @deepseek-ai/dsh-client-ui-primitives/client，缺失
   assert.ok(nativeMenu, "两者皆无效时必须退回原生菜单容器");
   assert.equal(nativeMenu.type, "div");
   assert.equal(nativeMenu.props["data-atom"], undefined);
+});
+
+test("0.5.0：优先使用宿主标准 prop useDocumentPortal，缺失或返回空时回退 ReactDOM.createPortal", () => {
+  // 1) useDocumentPortal 返回有效组件时优先使用，且不调用 ReactDOM.createPortal
+  const harness = makeHarness();
+  harness.document.body = { tagName: "BODY" };
+  let legacyPortalCalls = 0;
+  harness.ReactDOM = {
+    createPortal(node) {
+      legacyPortalCalls += 1;
+      return { type: "legacy-portal", props: { children: [node], "data-legacy-portal": "1" } };
+    },
+  };
+  let docPortalCalls = 0;
+  const FakeDocPortal = ({ children }) => {
+    docPortalCalls += 1;
+    return harness.React.createElement("dsmn-doc-portal", { "data-doc-portal": "1" }, children);
+  };
+  const f = navigatorFixture({ useDocumentPortal: () => FakeDocPortal }, harness);
+  const opened = f.open();
+  assert.equal(docPortalCalls, 1, "应优先使用 useDocumentPortal()");
+  assert.equal(legacyPortalCalls, 0, "命中 useDocumentPortal 时不得调用 ReactDOM.createPortal");
+  assert.ok(findElement(opened, (n) => n.props["data-doc-portal"] === "1"));
+  assert.equal(f.window.__DSMN_DIAG__.dom.mode, "document-portal");
+  const probed = f.inspectRegistrations[0].query("probe", null, {});
+  assert.equal(probed.diag.dom.mode, "document-portal");
+  assert.equal(probed.diag.styles.mode, "meta");
+
+  // 2) useDocumentPortal 返回 null 时回退 ReactDOM.createPortal
+  const nullHarness = makeHarness();
+  nullHarness.document.body = { tagName: "BODY" };
+  let fallbackPortalCalls = 0;
+  nullHarness.ReactDOM = {
+    createPortal(node) {
+      fallbackPortalCalls += 1;
+      return { type: "legacy-portal", props: { children: [node], "data-legacy-portal": "1" } };
+    },
+  };
+  const fallback = navigatorFixture({ useDocumentPortal: () => null }, nullHarness);
+  const openedFallback = fallback.open();
+  assert.equal(fallbackPortalCalls, 1, "useDocumentPortal 返回 null 时应回退 ReactDOM.createPortal");
+  assert.ok(findElement(openedFallback, (n) => n.props["data-legacy-portal"] === "1"));
+  assert.equal(fallback.window.__DSMN_DIAG__.dom.mode, "portal");
+});
+
+test("0.5.0：useMobile() 为 true 时进入模型页不自动聚焦搜索框", () => {
+  // 1) 当前模型在目录中：进入模型页聚焦已勾选行（DeepSeek Chat，第 2 项），而不是搜索框
+  const checkedLog = [];
+  const checkedSnapshot = searchable({ ...SNAPSHOT, current: { provider: "deepseek-account", model: "deepseek-chat" } });
+  const checkedFixture = navigatorFixture({
+    directory: staticDirectory(checkedSnapshot),
+    useMobile: () => true,
+  });
+  checkedFixture.expandProviders("deepseek-account", "vendor-b");
+  const getCheckedItems = placeMenu(checkedFixture, checkedLog);
+  checkedFixture.open();
+  checkedLog.length = 0;
+  const checkedTree = checkedFixture.openModels();
+  const checkedSearch = findElement(checkedTree, (n) => n.props.role === "searchbox");
+  assert.ok(checkedSearch && checkedSearch.props.ref.current !== null, "搜索框必须已挂载且 ref 已回填");
+  assert.ok(!checkedLog.includes("search"), "移动端不得自动聚焦搜索框以免弹出软键盘");
+  assert.ok(checkedLog.length >= 1, "移动端仍必须把焦点落到菜单项上");
+  const checkedItem = getCheckedItems().find((entry) => entry.element.props["aria-checked"] === "true");
+  assert.ok(checkedItem, "必须存在已勾选的模型行");
+  assert.equal(focused[focused.length - 1], checkedItem.node, "移动端有当前勾选行时应聚焦勾选行");
+
+  // 2) 无当前模型（current=null）：打开直进模型页，聚焦首个可用行而不是搜索框
+  const firstLog = [];
+  const firstFixture = navigatorFixture({
+    directory: staticDirectory(searchable({ ...SNAPSHOT, current: null })),
+    useMobile: () => true,
+  });
+  firstFixture.expandProviders("deepseek-account", "vendor-b");
+  const getFirstItems = placeMenu(firstFixture, firstLog);
+  const firstTree = firstFixture.open();
+  assert.equal(paneOf(firstTree), "model");
+  assert.ok(findElement(firstTree, (n) => n.props.role === "searchbox").props.ref.current !== null);
+  assert.ok(!firstLog.includes("search"), "移动端无当前选择直进模型页也不得聚焦搜索框");
+  assert.deepEqual(firstLog, ["item-0"], "无勾选行时应聚焦首个可用行");
+  assert.equal(focused[focused.length - 1], getFirstItems()[0].node);
+});
+
+test("0.5.0：打开菜单同时监听 pointerdown 与 mousedown 处理外部点击，关闭后全部释放", () => {
+  const f = navigatorFixture();
+  const tree = f.open();
+  assert.equal(f.document.countOf("pointerdown"), 1);
+  assert.equal(f.document.countOf("mousedown"), 1);
+
+  const inside = { inside: true };
+  findElement(tree, (n) => n.props.className === "dsmn_menu").props.ref.current = {
+    contains: (target) => target === inside,
+  };
+  f.document.dispatch("mousedown", { target: inside });
+  assert.equal(paneOf(f.draw()), "root", "菜单内部的 mousedown 不得关闭菜单");
+
+  f.document.dispatch("mousedown", { target: { outside: true } });
+  assert.equal(paneOf(f.draw()), null, "菜单外部的 mousedown 必须关闭菜单");
+  assert.equal(f.document.countOf("pointerdown"), 0, "关闭后必须释放 pointerdown 监听");
+  assert.equal(f.document.countOf("mousedown"), 0, "关闭后必须释放 mousedown 监听");
+});
+
+test("0.5.0：meta.stylesheets 导出不会向 window 泄漏全局变量", () => {
+  const code = fs.readFileSync(CLIENT, "utf8");
+  const loadCalls = [];
+  const nativeCSS = { supports: () => true };
+  const sandbox = {
+    CSS: nativeCSS,
+    __ModuleLoader__: {
+      load(registration) {
+        loadCalls.push(registration);
+      },
+    },
+    console,
+  };
+  sandbox.window = sandbox;
+  vm.createContext(sandbox);
+  const beforeKeys = new Set(Object.keys(sandbox));
+  vm.runInContext(code, sandbox, { filename: CLIENT });
+  assert.equal(loadCalls.length, 1);
+  assert.equal(typeof loadCalls[0].meta, "function");
+  const css = loadCalls[0].meta().stylesheets["src/client/model-navigator.css"].text({ asset: (ref) => ref });
+  assert.ok(css.length > 0);
+  const leaked = Object.keys(sandbox).filter((key) => !beforeKeys.has(key));
+  assert.deepEqual(leaked, [], "bundle 执行及读取 meta.stylesheets 不得向 window 泄漏全局变量");
+  assert.equal(sandbox.CSS, nativeCSS, "不得覆盖原生 window.CSS");
 });
