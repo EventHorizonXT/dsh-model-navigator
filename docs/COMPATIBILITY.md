@@ -1,6 +1,6 @@
 # 接入与兼容性
 
-核对日期：2026-11-05。插件 0.4.0；宿主 DeepSeek Harness Desktop 0.2.0-rc.2（实机验收）、0.2.1-rc.1 / rc.2（按已安装宿主源码适配，`verify-host` 通过）与 0.2.1-rc.5（维护者实机试用，`verify-host` 尚未重跑）。
+核对日期：2026-12-15。插件 0.5.0；目标宿主 DeepSeek Harness Desktop `^0.3.0-rc.2`（已基于本机 `0.3.0-rc.2` 宿主模块完成 6 项隔离接入验证，桌面实机核验尚未执行；`0.2.x` 宿主请停留在 `v0.4.0`）。
 
 ## 模型入口
 
@@ -24,15 +24,15 @@
 
 ## 生命周期
 
-样式标记 `data-plugin=dsh-model-navigator`，跟随 Cordis effect 清理。槽位注入的生命周期管理注册与偏好订阅。浮层优先使用 `react-dom.createPortal(document.body)`，不可用时内联回退。
+样式改由 `window.__ModuleLoader__.load` 注册的 `meta.stylesheets["src/client/model-navigator.css"]` 交宿主 `DocumentStyles` 托管（不再手工插入 `<style>` effect）。槽位注入的生命周期管理注册与偏好订阅。浮层优先经宿主 `useDocumentPortal()` 挂载，不可用或返回空时依次回退 `react-dom.createPortal(document.body)` 与内联渲染。
 
-`inject` 声明 slots、sessions、modelDirectories、locale、remote 和 remote.session；可选的 cordisInspect 通过 ctx.get 读取。宿主没有插件设置作用域服务，偏好保存在 localStorage，不可用时退到仅本次运行有效的内存存储。官方模型插件必须保持启用，因为它提供共享目录服务。
+`inject` 声明全部 9 项客户端服务：`slots`、`sessions`、`modelDirectories`、`locale`、`remote`、`remote.session`、`remote.models`、`remote.subagents` 和 `uiResponsive`；可选的 `cordisInspect` 通过 `ctx.get` 读取。宿主没有插件设置作用域服务，偏好保存在 `localStorage`，不可用时退到仅本次运行有效的内存存储。官方模型插件必须保持启用，因为它提供共享目录服务以及模型子槽位声明。
 
 ## 验证边界
 
-174 项离线测试覆盖打包产物交互；`tools/verify-host.mjs` 执行本机实际的 Cordis、SlotCore、ModelDirectory 与 ModelDirectoryResolver，覆盖首次创建目录的依赖门禁、会话绑定重建、单入口、开关、Codex 入口先后注册冲突、共享投影、崩溃回退与卸载；对 0.2.1 还断言刷新保留 groups、选择失败的 error 字符串与 failures 透传，以及模型标签子槽位的读取。0.2.1 不再在 node_modules 中附带 `dsh-client-ui-slots`，需另行传入同版本 npm 包目录作为第二个参数。该验证模拟 store 通知与 RPC，不能代替桌面点击和真实后端验收。
+208 项离线自动化测试覆盖打包产物与纯逻辑交互；`tools/verify-host.mjs` 在隔离 VM 中执行本机 `app.asar` 解出的真实 `0.3.0-rc.2` Cordis、SlotCore（`dsh-client-ui-slots/lib/client.js`）、ModelDirectory 与 ModelDirectoryResolver，覆盖插件注册与 `meta.stylesheets`、目录语义、`label`/`options`/`pane` 三子槽位桥接、单入口/开关/Codex 入口先后注册冲突/崩溃回退/卸载、真实 Cordis 激活门禁、冷目录恢复、普通/可续聊/不可续聊子代理路由与零监听泄漏（6 段全部通过）。该验证模拟传输层与 snapshot store 通知边界，不能替代桌面点击和真实后端验收。
 
-浅色主题、超大目录性能、输入法组合输入和所有供应商的真实调用尚未全部验收；不以单测通过宣称“全面领先”。
+Desktop `0.3.0-rc.2` 实机核验（内置 Agent Teams 开关与详情页、CSS Anchor Positioning、macOS 标题栏拖动排除与官方 `MenuSurface` 材质、窄窗折叠、可续聊子代理、内建 `model.badge` 与 DeepSeek `off` 过滤）、浅色主题、超大目录性能、输入法组合输入和所有供应商的真实调用均尚未在 `0.3.0-rc.2` 上实机验收；不以离线单测或隔离接入验证通过宣称已完成实机验收或“全面领先”。
 
 ## 0.2.1 消失回归
 
@@ -77,3 +77,40 @@ Codex Subscription 对所有根会话注册 priority -10 的模型入口，非�
 3. `t = locale.bind(entry.locale)`。
 
 外层仍是官方同形的 `<span data-provider-id data-model-id>`，只靠 CSS 属性选择器定制的标签插件同样生效。宿主专有的 hooks 源无法复刻；依赖它的标签组件会被错误边界接住，退回纯文本模型名，并记入 `window.__DSMN_DIAG__.label`。如果宿主的 `ctx.slots` 不提供这组读接口，`label.api` 为 `false`，界面显示纯文本。
+
+## 0.5.0 宿主 0.3.0-rc.2 适配
+
+### 版本门禁与客户端服务依赖
+
+- `engines.dsh` 设为 `^0.3.0-rc.2`，明确面向 `0.3.0-rc.2+` 宿主（不再兼容 `0.2.x`，`0.2.x` 用户请停留在 `v0.4.0`）。
+- `package.json` 补充 `"./icon": "./icon.svg"` 导出，`dsh.client.inject` 更新为 `@deepseek-ai/dsh-client-ui-conversation`、`@deepseek-ai/dsh-client-ui-model-selection`、`@deepseek-ai/dsh-client-ui-primitives` 与 `@deepseek-ai/dsh-client-ui-responsive`。
+- 客户端 `inject` 补齐全部 9 项服务：`slots`、`sessions`、`modelDirectories`、`locale`、`remote`、`remote.session`、`remote.models`、`remote.subagents`、`uiResponsive`；原子组件优先导入 `@deepseek-ai/dsh-client-ui-primitives/client`，保留根路径导入与原生元素回退。
+
+### 可续聊子代理与非可续聊子代理分流
+
+`sessions.subagentAddress(sessionId)` 返回非空地址时按 `address.mode` 分流：
+
+- `mode === "continuable"`（可续聊子代理）：与普通会话一致，调用 `modelDirectories.directoryFor(sessionId)` 复用共享模型目录；选择提交由宿主路由至 `remote.subagents.selectModelByUser`，并保持各会话投影隔离。
+- 其他模式（非可续聊子代理，如 `one-shot`）：维持静默跳过，不调用 `directoryFor`、不发起远程选模也不订阅投影（跳过次数记入 `DIAG.composer.subagentSkips`）。
+
+### 三子槽位统一桥接与已知边界
+
+`0.3.0-rc.2` 官方入口在 `children` 中声明了三个模型子槽位：`conversation.input.model.label`（`single/session`）、`conversation.input.model.options`（`list/session`）与 `conversation.input.model.pane`（`keyed/session`）。导航器继续不重复声明 `children`，通过 `ctx.slots` 读接口（`entriesOfSlot / subscribe / getVersion`）统一桥接：
+
+- 动态收集并透传宿主全部 `standardProps`；
+- 对 `entry.inject(sessionId)` 结果按会话 `binding`（`WeakMap`）缓存（缺少 `binding` 时有界降级），提取并封装 `hooks` / `keyedHooks`（经 `useSyncExternalStoreWithSelector` 稳定选择并按 `source` 隔离缓存）；
+- 为每个子条目包裹 `data-plugin` 锚点兼容宿主 `@scope` 样式隔离，并以独立 `SlotEntryBoundary`（按条目稳定身份设 key，避免兄弟条目增删重挂载健康插件）做错误隔离，计数与错误记入 `window.__DSMN_DIAG__.label` 与 `window.__DSMN_DIAG__.childSlots`；
+- `options` 按 `order` 排序渲染于根层并纳入方向键遍历；`pane` 作为 `detail` 详情页渲染，完整对齐 `dismiss` 同步归还焦点、`reportFailure`、`onBlur`、`onMouseDown` 以及 locale revision 变更时刷新子条目 `t` 引用。
+- **已知边界**：宿主私有 `SlotRegistry._stores` 不可跨插件读取；若未来某个子槽位条目声明了 `store` 并依赖 `useStore` / `actions`，该条目会由 `SlotEntryBoundary` 安全隔离降级而不影响主模型选择器（`0.3.0-rc.2` 内置 Agent Teams 等条目不使用 `store`）。
+
+### 目录内建角标与 DeepSeek `off` 档位过滤
+
+- `buildCatalog` 保留目录项 `model.badge`；在无 `label` 槽位覆写或标签组件崩溃回退时，经 `ctx.locale.resolveText` 与官方 `Tag` 渲染（触发器角标在前、菜单与模型行角标在后，崩溃回退保持在本插件样式作用域内）。
+- 对 `deepseek-account` 与 `deepseek-official` 供应商，当 `reasoning.defaultEffort !== "off"` 时隐藏 `off` 思维强度档位：已记住的 `off` 自动退回默认档，提交前实时校验拦截过期 `off`；若宿主当前选择本身为 `off`，触发器仍如实显示。
+
+### 样式托管、定位、材质隔离与响应式
+
+- 样式改由 `meta.stylesheets["src/client/model-navigator.css"]` 交宿主 `DocumentStyles` 托管（`DIAG.styles.mode = "meta"`）。
+- 浮层优先挂载 `useDocumentPortal()`，缺失或返回空时回退 `ReactDOM.createPortal` / 内联渲染；定位切换为原生 CSS Anchor Positioning（`--dsh-model-anchor`、`--dsh-frame-overlay-top`、`100dvh`）并精简 JS 定位监听。
+- `.dsmn_trigger` 采用 `max-width: 360px` 配合窄窗图标折叠测算；`.dsmn_menu` 材质样式限定在 `:not([data-menu-material])` 以避免与官方 `MenuSurface` 及 macOS `.backing` 叠绘，退回原生 `div` 时补充 `data-window-drag-exclude`。
+- 结合 `useMobile()`（移动端打开模型页不自动聚焦搜索框）、`pointerdown` + `mousedown` 外部点击检测，以及 `@media (hover: hover)` / `(hover: none)` / `(pointer: coarse)` / `(prefers-reduced-motion: reduce)` 适配触控与减弱动效环境。

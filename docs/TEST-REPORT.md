@@ -1,3 +1,47 @@
+# v0.5.0 验证记录
+
+验证日期：2026-12-15。目标宿主 DeepSeek Harness Desktop `0.3.0-rc.2`（macOS）。本记录严格区分以下三类证据：离线自动化测试、真实宿主模块隔离接入验证，以及尚未执行的桌面实机核验。
+
+## 1. 离线自动化测试（`npm run check`）
+
+- 结果：**208 项全部通过（0 失败）**，较 `v0.4.0` 的 174 项新增 34 项回归测试。
+- 新增覆盖维度：
+  - `engines.dsh` 版本门禁（`^0.3.0-rc.2`）、`./icon` 导出与核心层 DeepSeek `off` 档位过滤 / `model.badge` 保留；
+  - 9 项客户端服务 `inject` 声明、可续聊子代理（`mode === "continuable"`）与非可续聊子代理分流、`@deepseek-ai/dsh-client-ui-primitives/client` 优先加载与根导入/原生回退；
+  - `meta.stylesheets["src/client/model-navigator.css"]` 样式托管、CSS Anchor Positioning（`--dsh-model-anchor` / `--dsh-frame-overlay-top` / `100dvh`）、`.dsmn_menu:not([data-menu-material])` 材质隔离与回退 `data-window-drag-exclude`、`useDocumentPortal` 与 `useMobile`；
+  - 目录内建 `model.badge` 渲染（`ctx.locale.resolveText` + `Tag`、触发器角标在前 / 菜单与行角标在后、崩溃回退保持在本插件作用域内）以及 DeepSeek 路由下非默认 `off` 的 UI 隐藏、记住值回退与提交前实时校验拦截；
+  - `options` / `pane` 子槽位统一桥接、`hooks` / `keyedHooks` 稳定选择与 bailout、按会话 `binding` 换代缓存与有界内存上限、原型键防御（`__proto__` / `constructor` / `prototype`）、`SlotEntryBoundary` 稳定 key 错误隔离、详情页键盘/焦点/`dismiss` 同步还焦点/`reportFailure`/`onBlur`/`onMouseDown` 与 locale revision 驱动的 `t` 刷新。
+- 覆盖边界：离线 harness 仍为模拟 React，真实浏览器排版、CSS Anchor 避让、毛玻璃材质合成与原生焦点行为以实机为准。
+
+## 2. 真实 `0.3.0-rc.2` 宿主模块隔离接入验证（`tools/verify-host.mjs`）
+
+- 对象：本机 `/Applications/DeepSeek Harness.app` `app.asar` 解出的真实 `0.3.0-rc.2` 宿主模块（`@deepseek-ai/dsh-client-ui-model-selection@0.3.0-rc.2`、`@deepseek-ai/dsh-client-ui-slots@0.3.0-rc.2` 与 `@deepseek-ai/cordis`），在隔离 Node VM 中运行。
+- 结果：**6 段 `PASS` 全部通过**：
+  1. **插件模块注册与 `meta.stylesheets`**：验证 9 项宿主服务 `inject` 完整声明，`meta.stylesheets["src/client/model-navigator.css"]` 导出包含 `.dsmn_trigger`、`--dsh-model-anchor` 与 `:not([data-menu-material])` 的非空 CSS；
+  2. **`0.3.0-rc.2` 目录语义**：后台刷新保留 `groups` 与 `current`、选择失败写入 `code: message` 错误串、逐供应商 `failures` 透传、`load()` 清除选择错误；
+  3. **三子槽位桥接（`label` / `options` / `pane`）**：仅由官方入口声明子槽位，导航器占座期间可见注册项的 `component`/`locale`/`module`/`options`/`inject`，注册与注销均触发微任务批量订阅通知且版本号严格递增；
+  4. **真实 `SlotCore` + `ModelDirectory` 集成**：单入口接管、共享投影、启用/关闭切换、Codex 入口两种激活顺序优先级冲突、渲染崩溃退位恢复、卸载清理与零监听泄漏；
+  5. **真实 Cordis 激活门禁**：分别缺失 `remote.models`、`remote.subagents` 或 `uiResponsive` 时保持等待不激活，补齐服务后立即激活；
+  6. **真实 Cordis + `ModelDirectoryResolver` 冷目录恢复与三类会话路由**：启动预取失败后经 `load()` 恢复；普通会话路由至 `remote.session.selectModel` 并验证会话绑定重建隔离；可续聊子代理复用已就绪共享目录并路由至 `remote.subagents.selectModelByUser`；非可续聊子代理静默跳过不调用 `directoryFor` 也不订阅投影；会话作用域销毁后全部 snapshot store 零监听泄漏。
+- 覆盖边界：传输层与 snapshot store 通知为模拟边界，不等同于桌面应用实机点击与真实后端验收。
+
+## 3. 确定性打包与解包核验（`npm run package`）
+
+- 产出 `dist/dsh-model-navigator-0.5.0.tgz`、`dist/dsh-model-navigator.tgz` 与 `dist/SHA256SUMS`，连续两次执行 `npm run package` 产出完全一致的 SHA-256（确定性构建）。
+- 在 `dist/` 下执行 `shasum -a 256 -c SHA256SUMS` 校验两份安装包均通过。
+- 将 `dist/dsh-model-navigator-0.5.0.tgz` 解压至独立临时目录核查：包内不存在测试探针 `lib/client.with-embeds.js`，`lib/client.js` 不含 `__DSH_MODEL_NAVIGATOR_CORE__`，且在解包后的 `package/` 目录运行 `npm run check` 208 项全部通过。
+
+## 4. 待维护者桌面实机核验清单（尚未在 Desktop `0.3.0-rc.2` 实机执行）
+
+以下项目**尚未在 DeepSeek Harness Desktop `0.3.0-rc.2` 实机执行**，需维护者在桌面环境中逐项核验：
+
+- [ ] 内置 Agent Teams 开关（根菜单 `options` 槽位）与详情页（`pane` 槽位切换、说明文字可选中、禁用确认弹窗前焦点同步归还触发器、`Escape` / `Shift+Tab` / `Tab` 键盘流）；
+- [ ] CSS Anchor Positioning 浮层定位（正常尺寸、页面缩放、窗口边缘避让与标题栏 `--dsh-frame-overlay-top` 避让）；
+- [ ] macOS 窗口标题栏拖动排除与官方 `MenuSurface` 毛玻璃材质（`.backing` 无叠绘或发灰）；
+- [ ] 窄窗口下输入栏控制行紧凑图标折叠（`.dsmn_trigger` `max-width: 360px` 测算生效）；
+- [ ] 可续聊子代理会话正常显示并切换模型、非可续聊子代理静默隐藏；
+- [ ] 目录内建 `model.badge` 渲染（触发器角标在前、菜单/行角标在后）及 DeepSeek 路由隐藏非默认 `off` 档位。
+
 # v0.4.0 验证记录
 
 验证日期：2026-10-18，视觉层级改版于 2026-11-04 补充，切换流程与折叠联动于 2026-11-05 补充。目标宿主 DeepSeek Harness Desktop 0.2.1-rc.2，macOS。本机宿主现已更新到 0.2.1-rc.5，`verify-host` 尚未在该版本上重跑。

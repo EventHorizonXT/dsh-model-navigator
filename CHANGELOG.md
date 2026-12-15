@@ -3,6 +3,44 @@
 本文件记录 DSH Model Navigator 的版本变化。格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.5.0] — 2026-12-15
+
+### 破坏性变更与版本门禁
+
+- `engines.dsh` 设为 `^0.3.0-rc.2`，明确面向 DeepSeek Harness Desktop `0.3.0-rc.2+`，不再兼容 `0.2.x` 宿主；`0.2.x` 用户请停留在 `v0.4.0`。
+- `package.json` 补充 `"./icon": "./icon.svg"` 导出，`dsh.client.inject` 更新为 4 个宿主包：`@deepseek-ai/dsh-client-ui-conversation`、`@deepseek-ai/dsh-client-ui-model-selection`、`@deepseek-ai/dsh-client-ui-primitives` 与 `@deepseek-ai/dsh-client-ui-responsive`。
+
+### 服务依赖与可续聊子代理
+
+- 客户端 `inject` 补齐全部 9 项服务：`slots`、`sessions`、`modelDirectories`、`locale`、`remote`、`remote.session`、`remote.models`、`remote.subagents`、`uiResponsive`。
+- 支持可续聊子代理会话（`address.mode === "continuable"`）通过宿主共享目录切换模型（底层由宿主路由至 `remote.subagents.selectModelByUser`）；非可续聊子代理维持静默跳过。
+- 原子组件加载优先 `@deepseek-ai/dsh-client-ui-primitives/client`，并保留根路径 `@deepseek-ai/dsh-client-ui-primitives` 导入与原生元素回退。
+
+### 模型菜单子槽位与 Agent Teams 兼容
+
+- 统一桥接 `conversation.input.model.label`、`conversation.input.model.options`（按 `order` 排序）与 `conversation.input.model.pane`（`detail` 详情页），兼容内置 Agent Teams 等插件注册的根层开关与详情页。
+- 透传宿主全部标准 props，支持 `entry.inject(sessionId)` 返回的 `hooks` / `keyedHooks`（经 `useSyncExternalStoreWithSelector` 稳定选择与按 `source` 隔离缓存）及按会话 `binding` 生命周期缓存。
+- 为子槽位条目补齐 `data-plugin` 锚点以兼容 `@scope` 样式隔离，并由独立 `SlotEntryBoundary` 实现错误隔离（且不随无关兄弟条目变动而重挂载健康插件）。
+- 完整对齐详情页键盘、焦点、`dismiss` 同步归还焦点、`reportFailure`、`onBlur`、`onMouseDown` 与根层方向键遍历扩展项；locale revision 变化时刷新子条目 `t` 引用。
+
+### 内建角标与 DeepSeek `off` 档位过滤
+
+- `buildCatalog` 保留目录项 `model.badge`；在无 `label` 槽位覆写或标签组件崩溃回退时，经 `ctx.locale.resolveText` + `Tag` 渲染（触发器角标在前、菜单与模型行角标在后，崩溃回退保持在本插件样式作用域内）。
+- 在 `deepseek-account` / `deepseek-official` 路由下隐藏非默认的 `off` 思维强度档位：已记住的 `off` 自动退回默认档、提交前实时校验拦截过期 `off`；若宿主当前选择本身为 `off`，触发器仍如实显示。
+
+### 渲染管线、定位与响应式
+
+- 样式改由 `window.__ModuleLoader__.load` 的 `meta.stylesheets["src/client/model-navigator.css"]` 交宿主 `DocumentStyles` 托管，移除手工插入 `<style>` 的 effect。
+- 浮层优先通过宿主 `useDocumentPortal()` 挂载，缺失或返回空时回退 `ReactDOM.createPortal` / 内联渲染。
+- 浮层定位切换为原生 CSS Anchor Positioning（`--dsh-model-anchor`、`--dsh-frame-overlay-top`、`100dvh`）并精简 JS 定位监听。
+- `.dsmn_trigger` 改为 `max-width: 360px`，配合窄窗口下输入栏控制行的图标折叠测算。
+- `.dsmn_menu` 材质样式挪至 `:not([data-menu-material])`，避免与官方 `MenuSurface` / macOS `.backing` 叠绘；退回原生 `div` 时补充 `data-window-drag-exclude`。
+- 补齐 `useMobile()` 不自动聚焦搜索框、`pointerdown` + `mousedown` 外部点击检测，以及 `@media (hover: hover)`、`@media (hover: none)`、`@media (pointer: coarse)`、`@media (prefers-reduced-motion: reduce)` 适配。
+
+### 验证与工具
+
+- 升级 `tools/verify-host.mjs` 适配 `0.3.0-rc.2`：支持 `dsh-client-ui-slots/lib/client.js` 与 `primitives/client`，校验 `meta.stylesheets`、`label`/`options`/`pane` 三子槽位、真实 Cordis 激活门禁、冷目录恢复、普通/可续聊/不可续聊子代理路由与零监听泄漏。
+
 ## [0.4.0] — 2026-11-05
 
 ### 界面：官方两级结构 + 增强
