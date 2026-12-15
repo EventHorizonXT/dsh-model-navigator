@@ -991,7 +991,7 @@
       var triggerEffortId = hostCurrent !== null ? effectiveEffort : resolved.effortId;
       var currentEffortLabel = snapshot !== null && snapshot !== undefined && typeof snapshot.retainedEffort === "string" ? snapshot.retainedEffort : null;
       if (currentReasoning !== undefined && currentReasoning !== null) {
-        var triggerChoices = __core.effortChoices(currentReasoning, t("providerDefault"), triggerProviderId);
+        var triggerChoices = currentChoice !== undefined ? currentChoices : __core.effortChoices(currentReasoning, t("providerDefault"), triggerProviderId);
         var matchedTriggerChoice = false;
         for (var tc = 0; tc < triggerChoices.length; tc += 1) {
           if (triggerChoices[tc].effort === triggerEffortId) {
@@ -1001,17 +1001,17 @@
           }
         }
         // DeepSeek 路由在菜单中隐藏非默认 off，但触发器与根层必须如实显示宿主当前已选的 off。
-        if (!matchedTriggerChoice && triggerEffortId !== undefined && Array.isArray(currentReasoning.efforts)) {
+        if (!matchedTriggerChoice && typeof triggerEffortId === "string" && triggerEffortId.length > 0 && Array.isArray(currentReasoning.efforts)) {
           for (var re = 0; re < currentReasoning.efforts.length; re += 1) {
             var rawEffort = currentReasoning.efforts[re];
-            if (rawEffort !== null && rawEffort !== undefined && rawEffort.id === triggerEffortId) {
-              currentEffortLabel = typeof rawEffort.name === "string" && rawEffort.name.length > 0 ? rawEffort.name : rawEffort.id;
+            if (rawEffort !== null && typeof rawEffort === "object" && typeof rawEffort.id === "string" && rawEffort.id === triggerEffortId) {
+              currentEffortLabel = typeof rawEffort.name === "string" && rawEffort.name.trim().length > 0 ? rawEffort.name : rawEffort.id;
               break;
             }
           }
         }
       }
-      if (currentEffortLabel === null && triggerEffortId !== undefined) currentEffortLabel = triggerEffortId;
+      if (currentEffortLabel === null && typeof triggerEffortId === "string" && triggerEffortId.length > 0) currentEffortLabel = triggerEffortId;
 
       var modelTotal = 0;
       for (var mt = 0; mt < catalog.providers.length; mt += 1) modelTotal += catalog.providers[mt].models.length;
@@ -1378,11 +1378,19 @@
         var name = __core.modelDisplayName(display, display.ref.modelId);
         var badge = raw !== undefined && raw !== null && raw.badge !== undefined ? raw.badge : display.badge;
         if (badge === undefined || badge === null || typeof badge !== "object" || Array.isArray(badge)) return name;
-        var badgeText = props.labels !== null && props.labels !== undefined && typeof props.labels.resolveText === "function"
-          ? props.labels.resolveText(badge.text)
-          : fallbackResolveText(badge.text);
+        var badgeText = "";
+        if (props.labels !== null && props.labels !== undefined && typeof props.labels.resolveText === "function") {
+          try {
+            badgeText = props.labels.resolveText(badge.text);
+          } catch (error) {
+            badgeText = fallbackResolveText(badge.text);
+          }
+        } else {
+          badgeText = fallbackResolveText(badge.text);
+        }
         if (typeof badgeText !== "string" || badgeText.trim().length === 0) return name;
-        var tone = typeof badge.tone === "string" && badge.tone.length > 0 ? badge.tone : undefined;
+        var trimmedTone = typeof badge.tone === "string" ? badge.tone.trim() : "";
+        var tone = trimmedTone.length > 0 ? trimmedTone : undefined;
         var Tag = uiComponent("Tag");
         var tagNode = Tag !== null
           ? h(Tag, { className: "dsmn_badge", tone: tone }, badgeText)
@@ -1991,6 +1999,7 @@
 
       /* ---------------- 触发器与浮层 ---------------- */
 
+      // 与官方 ModelSelect 一致：触发器无障碍名称只朗读模型名与思维强度，不拼入角标文案
       var triggerAria = hostCurrent === null
         ? triggerLabel
         : t("triggerAria") + "：" + triggerLabel + (currentEffortLabel === null ? "" : "，" + currentEffortLabel);
@@ -2814,7 +2823,7 @@
               var locale = ctx.locale;
               if (locale !== null && locale !== undefined && typeof locale.resolveText === "function") {
                 var resolved = locale.resolveText(text);
-                return typeof resolved === "string" ? resolved : String(resolved === undefined || resolved === null ? "" : resolved);
+                if (typeof resolved === "string" && resolved.trim().length > 0) return resolved;
               }
             } catch (error) {
               /* 退回本地解析 */

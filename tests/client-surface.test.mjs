@@ -3716,8 +3716,22 @@ test("0.5.0：CSS anchor 名清洗 React 19 «r0» / React 18 :r0:，无 useId �
   assert.match(eTriggers[1].props.style["--dsh-model-anchor"], /^--dsmn-i\d+$/);
 });
 
-test("0.5.0：无标签插件时渲染目录内建 model.badge（触发器在前、菜单与模型行在后）；label 槽位优先且崩溃回退到 badge", () => {
-  const badgedSnapshot = {
+function makeTagHarness() {
+  const harness = makeHarness();
+  harness.PrimitivesClient = {
+    Tag(props) {
+      return harness.React.createElement(
+        "span",
+        { "data-atom": "Tag", className: props.className, tone: props.tone },
+        props.children,
+      );
+    },
+  };
+  return harness;
+}
+
+function makeBadgedSnapshot() {
+  return {
     ...SNAPSHOT,
     current: { provider: "deepseek-account", model: "deepseek-flash" },
     groups: [
@@ -3738,37 +3752,35 @@ test("0.5.0：无标签插件时渲染目录内建 model.badge（触发器在前
         id: "vendor-b",
         label: "Vendor B",
         models: [
-          { id: "qwen3-max", name: "Qwen3 Max", badge: { text: "NEW", tone: "success" } },
-          { id: "qwen3-en", name: "Qwen3 EN", badge: { text: { en: "Beta" }, tone: "warn" } },
+          { id: "qwen3-max", name: "Qwen3 Max", badge: { text: "NEW", tone: " success " } },
+          { id: "qwen3-en", name: "Qwen3 EN", badge: { text: { zh: "   ", en: "Beta" }, tone: "   " } },
+          { id: "qwen3-ja", name: "Qwen3 JA", badge: { text: { ja: "高速" }, tone: "warn" } },
           { id: "qwen3-empty", name: "Qwen3 Empty", badge: { text: "" } },
           { id: "qwen3-blank", name: "Qwen3 Blank", badge: { text: "   " } },
           { id: "qwen3-empty-obj", name: "Qwen3 EmptyObj", badge: { text: {} } },
           { id: "qwen3-null", name: "Qwen3 Null", badge: null },
           { id: "qwen3-str-badge", name: "Qwen3 StrBadge", badge: "invalid" },
+          { id: "qwen3-arr-badge", name: "Qwen3 ArrBadge", badge: ["bad"] },
           { id: "qwen3-num-text", name: "Qwen3 NumText", badge: { text: 123 } },
           { id: "qwen3-arr-text", name: "Qwen3 ArrText", badge: { text: ["bad"] } },
         ],
       },
     ],
   };
+}
 
-  const elementChildren = (node) => (node.children || []).filter((child) => typeof child === "object" && child !== null);
+const elementChildren = (node) => (node.children || []).filter((child) => typeof child === "object" && child !== null);
+const findModelRowById = (tree, id) => findElement(
+  tree,
+  (n) => n.props["data-depth"] === "3" && findElement(n, (c) => c.props["data-model-id"] === id) !== null,
+);
 
-  // 1) 提供 PrimitivesClient.Tag 与 ctx.locale.resolveText：触发器角标在前，根层 cell 与模型行角标在后
-  const tagHarness = makeHarness();
-  tagHarness.PrimitivesClient = {
-    Tag(props) {
-      return tagHarness.React.createElement(
-        "span",
-        { "data-atom": "Tag", className: props.className, tone: props.tone },
-        props.children,
-      );
-    },
-  };
+test("0.5.0：无标签插件时渲染目录内建 model.badge（触发器在前、菜单与模型行在后），无 Tag 回退 span", () => {
+  const snapshot = makeBadgedSnapshot();
   const resolveCalls = [];
   const withTag = navigatorFixture(
-    { directory: staticDirectory(badgedSnapshot) },
-    tagHarness,
+    { directory: staticDirectory(snapshot) },
+    makeTagHarness(),
     {
       resolveText: (text) => {
         resolveCalls.push(text);
@@ -3777,7 +3789,9 @@ test("0.5.0：无标签插件时渲染目录内建 model.badge（触发器在前
     },
   );
 
-  const trigBadged = findElement(withTag.trigger(), (n) => n.props.className === "dsmn_badgedName");
+  const trig = withTag.trigger();
+  assert.equal(trig.props["aria-label"], "triggerAria：DeepSeek Flash，低", "触发器 aria-label 只朗读模型名与思维强度");
+  const trigBadged = findElement(trig, (n) => n.props.className === "dsmn_badgedName");
   assert.ok(trigBadged, "触发器应渲染 .dsmn_badgedName");
   const trigParts = elementChildren(trigBadged);
   assert.equal(trigParts.length, 2);
@@ -3790,8 +3804,7 @@ test("0.5.0：无标签插件时渲染目录内建 model.badge（触发器在前
   assert.equal(textOf(trigParts[1]), "DeepSeek Flash");
   assert.ok(resolveCalls.length >= 1, "必须实际调用 ctx.locale.resolveText");
 
-  const rootTree = withTag.open();
-  const rootCell = findElement(rootTree, (n) => n.props["data-cell"] === "model");
+  const rootCell = findElement(withTag.open(), (n) => n.props["data-cell"] === "model");
   const rootBadged = findElement(rootCell, (n) => n.props.className === "dsmn_badgedName");
   assert.ok(rootBadged, "根层模型 cell 应渲染 .dsmn_badgedName");
   const rootParts = elementChildren(rootBadged);
@@ -3803,7 +3816,7 @@ test("0.5.0：无标签插件时渲染目录内建 model.badge（触发器在前
   assert.equal(textOf(rootParts[1]), "Free");
 
   const modelsTree = withTag.openModels();
-  const flashRow = findElement(modelsTree, (n) => n.props["data-depth"] === "3" && textOf(n).includes("DeepSeek Flash"));
+  const flashRow = findModelRowById(modelsTree, "deepseek-flash");
   const rowBadged = findElement(flashRow, (n) => n.props.className === "dsmn_badgedName");
   assert.ok(rowBadged, "模型页行应渲染 .dsmn_badgedName");
   const rowParts = elementChildren(rowBadged);
@@ -3815,77 +3828,103 @@ test("0.5.0：无标签插件时渲染目录内建 model.badge（触发器在前
   assert.equal(textOf(rowParts[1]), "Free");
 
   // 无 badge 的模型保持纯文本，不包 .dsmn_badgedName
-  const chatRow = findElement(modelsTree, (n) => n.props["data-depth"] === "3" && textOf(n).includes("DeepSeek Chat"));
-  assert.equal(findElement(chatRow, (n) => n.props.className === "dsmn_badgedName"), null);
+  assert.equal(findElement(findModelRowById(modelsTree, "deepseek-chat"), (n) => n.props.className === "dsmn_badgedName"), null);
 
-  // 2) 无 Tag 且无 ctx.locale.resolveText：退回 <span class="dsmn_badge" data-tone>，自动解析字符串与 { zh, en }，空/非法 badge 退回纯文本
-  const fallbackFixture = navigatorFixture({ directory: staticDirectory(badgedSnapshot) });
+  // 无 Tag 时退回 <span class="dsmn_badge" data-tone>，tone 经过 trim，非法/空 badge 退回纯文本
+  const fallbackFixture = navigatorFixture({ directory: staticDirectory(snapshot) });
   fallbackFixture.expandProviders("vendor-b");
-  const fbTrigBadged = findElement(fallbackFixture.trigger(), (n) => n.props.className === "dsmn_badgedName");
-  assert.ok(fbTrigBadged);
-  const fbTrigParts = elementChildren(fbTrigBadged);
+  const fbTrigParts = elementChildren(findElement(fallbackFixture.trigger(), (n) => n.props.className === "dsmn_badgedName"));
   assert.equal(fbTrigParts[0].type, "span");
   assert.equal(fbTrigParts[0].props.className, "dsmn_badge");
   assert.equal(fbTrigParts[0].props["data-tone"], "info");
-  assert.equal(textOf(fbTrigParts[0]), "限免", "无 resolveText 时 { zh, en } 应回退到 zh");
-  assert.equal(fbTrigParts[1].props.className, "dsmn_badgedNameText");
-  assert.equal(textOf(fbTrigParts[1]), "DeepSeek Flash");
+  assert.equal(textOf(fbTrigParts[0]), "限免");
 
   const fbModels = fallbackFixture.openModels();
-  const findRowById = (tree, id) => findElement(
-    tree,
-    (n) => n.props["data-depth"] === "3" && findElement(n, (c) => c.props["data-model-id"] === id) !== null,
-  );
-  // 字符串 badge
-  const strBadge = findElement(findRowById(fbModels, "qwen3-max"), (n) => n.props.className === "dsmn_badge");
-  assert.ok(strBadge);
-  assert.equal(strBadge.props["data-tone"], "success");
-  assert.equal(textOf(strBadge), "NEW");
-  // 只有 en 的对象 badge
-  const enBadge = findElement(findRowById(fbModels, "qwen3-en"), (n) => n.props.className === "dsmn_badge");
-  assert.ok(enBadge);
-  assert.equal(enBadge.props["data-tone"], "warn");
-  assert.equal(textOf(enBadge), "Beta");
-  // 空/非法 badge 全部退回纯文本模型名
+  const trimmedToneBadge = findElement(findModelRowById(fbModels, "qwen3-max"), (n) => n.props.className === "dsmn_badge");
+  assert.equal(trimmedToneBadge.props["data-tone"], "success", "badge.tone 应做 trim 后透传");
+  assert.equal(textOf(trimmedToneBadge), "NEW");
+  const blankToneBadge = findElement(findModelRowById(fbModels, "qwen3-en"), (n) => n.props.className === "dsmn_badge");
+  assert.equal(blankToneBadge.props["data-tone"], undefined, "纯空白 badge.tone 应视为 undefined");
+  assert.equal(textOf(blankToneBadge), "Beta");
+
   for (const [id, name] of [
     ["qwen3-empty", "Qwen3 Empty"],
     ["qwen3-blank", "Qwen3 Blank"],
     ["qwen3-empty-obj", "Qwen3 EmptyObj"],
     ["qwen3-null", "Qwen3 Null"],
     ["qwen3-str-badge", "Qwen3 StrBadge"],
+    ["qwen3-arr-badge", "Qwen3 ArrBadge"],
     ["qwen3-num-text", "Qwen3 NumText"],
     ["qwen3-arr-text", "Qwen3 ArrText"],
   ]) {
-    const row = findRowById(fbModels, id);
+    const row = findModelRowById(fbModels, id);
     assert.ok(row, `应渲染模型行 ${id}`);
     assert.equal(findElement(row, (n) => n.props.className === "dsmn_badgedName"), null, `${id} 非法/空 badge 不得渲染 .dsmn_badgedName`);
     assert.equal(textOf(findElement(row, (n) => n.props.className === "dsmn_label")), name);
   }
+});
 
-  // ctx.locale.resolveText 抛错时安全退回本地解析
-  const throwingResolve = navigatorFixture(
-    { directory: staticDirectory(badgedSnapshot) },
-    makeHarness(),
-    { resolveText: () => { throw new Error("resolveText boom"); } },
+test("0.5.0：model.badge 多语言解析与 ctx.locale.resolveText 异常/空值回退", () => {
+  const snapshot = makeBadgedSnapshot();
+
+  // 1) 无 ctx.locale.resolveText 时 fallbackResolveText 解析 { zh:"   ", en:"Beta" } 与 { ja:"高速" }
+  const localOnly = navigatorFixture({ directory: staticDirectory(snapshot) });
+  localOnly.expandProviders("vendor-b");
+  const localModels = localOnly.openModels();
+  assert.equal(textOf(findElement(localOnly.trigger(), (n) => n.props.className === "dsmn_badge")), "限免");
+  assert.equal(
+    textOf(findElement(findModelRowById(localModels, "qwen3-en"), (n) => n.props.className === "dsmn_badge")),
+    "Beta",
+    "zh 为纯空白时应回退到非空 en",
   );
-  const trBadge = findElement(throwingResolve.trigger(), (n) => n.props.className === "dsmn_badge");
-  assert.ok(trBadge, "resolveText 抛错时应回退本地解析而不是丢失角标");
-  assert.equal(textOf(trBadge), "限免");
+  assert.equal(
+    textOf(findElement(findModelRowById(localModels, "qwen3-ja"), (n) => n.props.className === "dsmn_badge")),
+    "高速",
+    "无 zh/en 时应回退到对象中首个非空字符串字段",
+  );
 
-  // 3) label 槽位存在正常标签插件时优先渲染标签插件，不渲染内建 badge
-  const seenProps = [];
-  const labelHarness = makeHarness();
-  labelHarness.PrimitivesClient = {
-    Tag(props) {
-      return labelHarness.React.createElement("span", { "data-atom": "Tag", className: props.className, tone: props.tone }, props.children);
+  // 2) ctx.locale.resolveText 返回空串/空白/null/undefined/对象/数字/布尔值时一律回退本地解析，不得强转成 "[object Object]" 或丢掉角标
+  for (const badReturn of ["", "   ", null, undefined, {}, 123, false]) {
+    const f = navigatorFixture(
+      { directory: staticDirectory(snapshot) },
+      makeHarness(),
+      { resolveText: () => badReturn },
+    );
+    const badge = findElement(f.trigger(), (n) => n.props.className === "dsmn_badge");
+    assert.ok(badge, `resolveText 返回 ${JSON.stringify(badReturn)} 时必须回退本地解析保留角标`);
+    assert.equal(textOf(badge), "限免", `resolveText 返回 ${JSON.stringify(badReturn)} 时应回退到 "限免"`);
+  }
+
+  // 3) ctx.locale.resolveText 抛错时回退本地解析
+  const throwingLocale = navigatorFixture(
+    { directory: staticDirectory(snapshot) },
+    makeHarness(),
+    { resolveText: () => { throw new Error("locale resolveText boom"); } },
+  );
+  assert.equal(textOf(findElement(throwingLocale.trigger(), (n) => n.props.className === "dsmn_badge")), "限免");
+
+  // 4) props.labels.resolveText 本身抛错时 renderDefaultLabel 的 try/catch 回退本地解析
+  const throwingProp = navigatorFixture({
+    directory: staticDirectory(snapshot),
+    labels: {
+      slots: null,
+      bind: () => (k) => k,
+      resolveText: () => { throw new Error("props.labels.resolveText boom"); },
     },
-  };
+  });
+  assert.equal(textOf(findElement(throwingProp.trigger(), (n) => n.props.className === "dsmn_badge")), "限免");
+});
+
+test("0.5.0：label 槽位优先于目录内建 model.badge，标签组件崩溃时回退到带 badge 的默认展示", () => {
+  const snapshot = makeBadgedSnapshot();
+  const seenProps = [];
+  const labelHarness = makeTagHarness();
   const CustomLabel = (p) => {
     seenProps.push(p);
     return labelHarness.React.createElement("b", { className: "badge-1017" }, "CUSTOM:" + p.model.name);
   };
   const withCustom = navigatorFixture(
-    { directory: staticDirectory(badgedSnapshot) },
+    { directory: staticDirectory(snapshot) },
     labelHarness,
     { labelEntries: [labelEntry(CustomLabel)], resolveText: (t) => t.en ?? t.zh },
   );
@@ -3893,63 +3932,48 @@ test("0.5.0：无标签插件时渲染目录内建 model.badge（触发器在前
   assert.equal(findElement(withCustom.trigger(), (n) => n.props.className === "dsmn_badgedName"), null);
   assert.deepEqual(plain(seenProps[0].model.badge), { text: { zh: "限免", en: "Free" }, tone: "info" }, "原始 model.badge 应透传给 label 槽位插件");
 
-  // 4) label 槽位组件抛错时，回退到带 model.badge 的默认展示（不丢角标、顺序按 placement 正确）
-  const crashHarness = makeHarness();
-  crashHarness.PrimitivesClient = {
-    Tag(props) {
-      return crashHarness.React.createElement("span", { "data-atom": "Tag", className: props.className, tone: props.tone }, props.children);
-    },
-  };
   const withCrash = navigatorFixture(
-    { directory: staticDirectory(badgedSnapshot) },
-    crashHarness,
+    { directory: staticDirectory(snapshot) },
+    makeTagHarness(),
     {
       labelEntries: [labelEntry(() => { throw new Error("label crash"); })],
       resolveText: (t) => (typeof t === "object" && t !== null ? (t.en ?? t.zh ?? "") : String(t)),
     },
   );
-  const crashTrigBadged = findElement(withCrash.trigger(), (n) => n.props.className === "dsmn_badgedName");
-  assert.ok(crashTrigBadged, "标签插件崩溃时触发器必须回退到带 model.badge 的默认展示");
-  const crashTrigParts = elementChildren(crashTrigBadged);
-  assert.equal(crashTrigParts[0].props["data-atom"], "Tag");
+  const crashTrigParts = elementChildren(findElement(withCrash.trigger(), (n) => n.props.className === "dsmn_badgedName"));
+  assert.equal(crashTrigParts[0].props["data-atom"], "Tag", "标签插件崩溃时触发器回退到 Tag 在前");
   assert.equal(textOf(crashTrigParts[0]), "Free");
   assert.equal(textOf(crashTrigParts[1]), "DeepSeek Flash");
 
-  const crashRootBadged = findElement(
-    findElement(withCrash.open(), (n) => n.props["data-cell"] === "model"),
-    (n) => n.props.className === "dsmn_badgedName",
+  const crashRootParts = elementChildren(
+    findElement(findElement(withCrash.open(), (n) => n.props["data-cell"] === "model"), (n) => n.props.className === "dsmn_badgedName"),
   );
-  assert.ok(crashRootBadged, "标签插件崩溃时根层 cell 必须回退到带 badge 展示");
-  const crashRootParts = elementChildren(crashRootBadged);
   assert.equal(crashRootParts[0].props.className, "dsmn_badgedNameText");
   assert.equal(crashRootParts[1].props["data-atom"], "Tag");
 
-  const crashRowBadged = findElement(
-    findElement(withCrash.openModels(), (n) => n.props["data-depth"] === "3" && textOf(n).includes("DeepSeek Flash")),
-    (n) => n.props.className === "dsmn_badgedName",
+  const crashRowParts = elementChildren(
+    findElement(findModelRowById(withCrash.openModels(), "deepseek-flash"), (n) => n.props.className === "dsmn_badgedName"),
   );
-  assert.ok(crashRowBadged, "标签插件崩溃时模型行必须回退到带 badge 展示");
-  const crashRowParts = elementChildren(crashRowBadged);
   assert.equal(crashRowParts[0].props.className, "dsmn_badgedNameText");
   assert.equal(crashRowParts[1].props["data-atom"], "Tag");
   assert.ok(withCrash.window.__DSMN_DIAG__.label.errors >= 1);
   assert.ok(withCrash.window.__DSMN_DIAG__.label.fallbacks >= 1);
 });
 
-test("0.5.0：DeepSeek 路由思维强度页隐藏非默认 off，触发器仍如实显示宿主当前 off；非 DeepSeek 与默认 off 保留", () => {
-  const EFFORTS_3 = [
-    { id: "off", name: "关闭" },
-    { id: "low", name: "低" },
-    { id: "high", name: "高" },
-  ];
-  const EFFORTS_2 = [
-    { id: "off", name: "关闭" },
-    { id: "high", name: "高" },
-  ];
+const EFFORTS_3 = [
+  { id: "off", name: "关闭" },
+  { id: "low", name: "低" },
+  { id: "high", name: "高" },
+];
+const EFFORTS_2 = [
+  { id: "off", name: "关闭" },
+  { id: "high", name: "高" },
+];
+const effortLabelOf = (node) => textOf(findElement(node, (c) => c.props.className === "dsmn_modelName"));
 
-  // 1) deepseek-account 当前档位是宿主已有 off：触发器与根层仍如实显示「关闭」，思维强度页仅列 ["低", "高"]
-  const dsAccountSnapshot = {
-    current: { provider: "deepseek-account", model: "deepseek-flash", reasoningEffort: "off" },
+function makeDeepSeekEffortSnapshot(current = { provider: "deepseek-account", model: "deepseek-flash", reasoningEffort: "off" }) {
+  return {
+    current,
     routable: true,
     groups: [
       {
@@ -3982,105 +4006,86 @@ test("0.5.0：DeepSeek 路由思维强度页隐藏非默认 off，触发器仍�
     failures: [],
     status: "ready",
   };
+}
 
-  const effortLabelOf = (node) => textOf(findElement(node, (c) => c.props.className === "dsmn_modelName"));
-
-  const f1 = navigatorFixture({ directory: staticDirectory(dsAccountSnapshot) });
-  assert.equal(textOf(findElement(f1.trigger(), (n) => n.props.className === "dsmn_triggerEffort")), "关闭", "触发器必须如实显示宿主当前 off");
-  const root1 = f1.open();
-  const effortCell1 = findElement(root1, (n) => n.props["data-cell"] === "effort");
-  assert.equal(textOf(findElement(effortCell1, (n) => n.props.className === "dsmn_cellValue")), "关闭", "根层 cell 应如实显示宿主当前 off");
-  effortCell1.props.onClick();
-  const effortTree1 = f1.draw();
-  assert.equal(paneOf(effortTree1), "effort");
-  const levels1 = collectElements(effortTree1, (n) => n.props["data-depth"] === "4").map(effortLabelOf);
-  assert.deepEqual(levels1, ["低", "高"], "deepseek-account 思维强度页不得显示非默认 off");
+test("0.5.0：DeepSeek 路由思维强度页隐藏非默认 off，触发器仍如实显示宿主当前 off；非 DeepSeek 与默认 off 保留", () => {
+  // 1) deepseek-account 当前档位是宿主已有 off：触发器与根层仍如实显示「关闭」，思维强度页仅列 ["低", "高"]
+  const fAccount = navigatorFixture({ directory: staticDirectory(makeDeepSeekEffortSnapshot()) });
+  assert.equal(textOf(findElement(fAccount.trigger(), (n) => n.props.className === "dsmn_triggerEffort")), "关闭", "触发器必须如实显示宿主当前 off");
+  const effortCell = findElement(fAccount.open(), (n) => n.props["data-cell"] === "effort");
+  assert.equal(textOf(findElement(effortCell, (n) => n.props.className === "dsmn_cellValue")), "关闭", "根层 cell 应如实显示宿主当前 off");
+  effortCell.props.onClick();
+  const effortTree = fAccount.draw();
+  assert.equal(paneOf(effortTree), "effort");
+  assert.deepEqual(collectElements(effortTree, (n) => n.props["data-depth"] === "4").map(effortLabelOf), ["低", "高"]);
 
   // 2) deepseek-official 同样隐藏非默认 off，且触发器如实显示宿主当前 off
-  const dsOfficialSnapshot = {
-    ...dsAccountSnapshot,
-    current: { provider: "deepseek-official", model: "deepseek-reasoner", reasoningEffort: "off" },
-  };
-  const fOfficial = navigatorFixture({ directory: staticDirectory(dsOfficialSnapshot) });
+  const fOfficial = navigatorFixture({
+    directory: staticDirectory(makeDeepSeekEffortSnapshot({ provider: "deepseek-official", model: "deepseek-reasoner", reasoningEffort: "off" })),
+  });
   assert.equal(textOf(findElement(fOfficial.trigger(), (n) => n.props.className === "dsmn_triggerEffort")), "关闭");
   findElement(fOfficial.open(), (n) => n.props["data-cell"] === "effort").props.onClick();
-  const levelsOfficial = collectElements(fOfficial.draw(), (n) => n.props["data-depth"] === "4").map(effortLabelOf);
-  assert.deepEqual(levelsOfficial, ["低", "高"], "deepseek-official 同样隐藏非默认 off");
+  assert.deepEqual(collectElements(fOfficial.draw(), (n) => n.props["data-depth"] === "4").map(effortLabelOf), ["低", "高"]);
 
   // 3) DeepSeek 模型 defaultEffort === "off" 时保留「关闭」
   const fDefaultOff = navigatorFixture({
-    directory: staticDirectory({ ...dsAccountSnapshot, current: { provider: "deepseek-account", model: "deepseek-chat" } }),
+    directory: staticDirectory(makeDeepSeekEffortSnapshot({ provider: "deepseek-account", model: "deepseek-chat" })),
   });
-  findElement(fDefaultOff.openModels(), (n) => n.props["data-depth"] === "3" && textOf(n).includes("DeepSeek DefaultOff")).props.onClick();
+  findModelRowById(fDefaultOff.openModels(), "deepseek-default-off").props.onClick();
   const defaultOffTree = fDefaultOff.draw();
   assert.equal(paneOf(defaultOffTree), "effort");
-  assert.deepEqual(
-    collectElements(defaultOffTree, (n) => n.props["data-depth"] === "4").map(effortLabelOf),
-    ["关闭", "高"],
-    "defaultEffort === 'off' 时必须保留关闭档位",
-  );
+  assert.deepEqual(collectElements(defaultOffTree, (n) => n.props["data-depth"] === "4").map(effortLabelOf), ["关闭", "高"]);
 
-  // 4) DeepSeek 模型只有 [off, high] 且 defaultEffort="high"（过滤后仅剩 1 档）：点击直接提交不进思维强度页；
-  //    仅含非默认 off 的模型（过滤后 0 档）不渲染右侧 › 按钮，且作为当前模型时根层隐藏思维强度 cell 但触发器仍显示「关闭」
+  // 4) 非 DeepSeek 供应商（vendor-b）照常保留 off，记住的 off 照常预选，[off, high] 仍进入思维强度页
+  const fVendor = navigatorFixture({
+    directory: staticDirectory(makeDeepSeekEffortSnapshot({ provider: "deepseek-account", model: "deepseek-chat" })),
+  });
+  fVendor.expandProviders("vendor-b");
+  fVendor.face.store.patch({ effortByModel: { [JSON.stringify(["vendor-b", "qwen3-max"])]: "off" } });
+  findModelRowById(fVendor.openModels(), "qwen3-max").props.onClick();
+  const vendorLevels = collectElements(fVendor.draw(), (n) => n.props["data-depth"] === "4");
+  assert.deepEqual(vendorLevels.map(effortLabelOf), ["关闭", "低", "高"]);
+  assert.equal(vendorLevels.find((n) => effortLabelOf(n) === "关闭").props["aria-checked"], "true");
+
+  const fVendorTwo = navigatorFixture({
+    directory: staticDirectory(makeDeepSeekEffortSnapshot({ provider: "deepseek-account", model: "deepseek-chat" })),
+  });
+  fVendorTwo.expandProviders("vendor-b");
+  findModelRowById(fVendorTwo.openModels(), "qwen3-two").props.onClick();
+  assert.equal(paneOf(fVendorTwo.draw()), "effort");
+  assert.equal(fVendorTwo.selectCalls.length, 0);
+});
+
+test("0.5.0：DeepSeek 过滤 off 后的单档/零档交互、过期 effortByModel 回退与提交前校验", () => {
+  // 1) 过滤后仅剩 1 档：点击模型直接提交；过滤后 0 档：不显示 › 按钮且作为当前模型时隐藏根层 cell（触发器仍显示「关闭」）
   const fSingle = navigatorFixture({
-    directory: staticDirectory({ ...dsAccountSnapshot, current: { provider: "deepseek-account", model: "deepseek-chat" } }),
+    directory: staticDirectory(makeDeepSeekEffortSnapshot({ provider: "deepseek-account", model: "deepseek-chat" })),
   });
   const modelsSingle = fSingle.openModels();
   const onlyOffRow = findElement(modelsSingle, (n) => n.props.className === "dsmn_modelRow" && textOf(n).includes("DeepSeek OnlyOff"));
-  assert.equal(findElement(onlyOffRow, (n) => n.props["data-action"] === "open-effort"), null, "过滤后无剩余档位时不显示思维强度按钮");
-  findElement(modelsSingle, (n) => n.props["data-depth"] === "3" && textOf(n).includes("DeepSeek OnlyHigh")).props.onClick();
-  assert.notEqual(paneOf(fSingle.draw()), "effort", "过滤后仅剩 1 档时点击模型应直接提交而不进入思维强度页");
+  assert.equal(findElement(onlyOffRow, (n) => n.props["data-action"] === "open-effort"), null);
+  findModelRowById(modelsSingle, "deepseek-only-high").props.onClick();
+  assert.notEqual(paneOf(fSingle.draw()), "effort");
   assert.deepEqual(plain(fSingle.selectCalls), [{ provider: "deepseek-account", model: "deepseek-only-high" }]);
 
   const fOnlyOffCurrent = navigatorFixture({
-    directory: staticDirectory({
-      ...dsAccountSnapshot,
-      current: { provider: "deepseek-account", model: "deepseek-only-off", reasoningEffort: "off" },
-    }),
+    directory: staticDirectory(makeDeepSeekEffortSnapshot({ provider: "deepseek-account", model: "deepseek-only-off", reasoningEffort: "off" })),
   });
   assert.equal(textOf(findElement(fOnlyOffCurrent.trigger(), (n) => n.props.className === "dsmn_triggerEffort")), "关闭");
-  assert.equal(findElement(fOnlyOffCurrent.open(), (n) => n.props["data-cell"] === "effort"), null, "当前模型过滤后无可选档位时根层隐藏思维强度 cell");
+  assert.equal(findElement(fOnlyOffCurrent.open(), (n) => n.props["data-cell"] === "effort"), null);
 
-  // 5) 偏好 effortByModel 中记住了 DeepSeek 模型的 "off"：切入思维强度页预选模型默认档（高）而不是 "off"
+  // 2) effortByModel 记住 DeepSeek 模型的 "off" 时，进入思维强度页预选模型默认档（高）
   const fRemembered = navigatorFixture({
-    directory: staticDirectory({ ...dsAccountSnapshot, current: { provider: "deepseek-account", model: "deepseek-chat" } }),
+    directory: staticDirectory(makeDeepSeekEffortSnapshot({ provider: "deepseek-account", model: "deepseek-chat" })),
   });
-  fRemembered.face.store.patch({
-    effortByModel: { [JSON.stringify(["deepseek-account", "deepseek-flash"])]: "off" },
-  });
-  findElement(fRemembered.openModels(), (n) => n.props["data-depth"] === "3" && textOf(n).includes("DeepSeek Flash")).props.onClick();
-  const remTree = fRemembered.draw();
-  assert.equal(paneOf(remTree), "effort");
-  const remLevels = collectElements(remTree, (n) => n.props["data-depth"] === "4");
+  fRemembered.face.store.patch({ effortByModel: { [JSON.stringify(["deepseek-account", "deepseek-flash"])]: "off" } });
+  findModelRowById(fRemembered.openModels(), "deepseek-flash").props.onClick();
+  const remLevels = collectElements(fRemembered.draw(), (n) => n.props["data-depth"] === "4");
   assert.deepEqual(remLevels.map(effortLabelOf), ["低", "高"]);
-  assert.equal(remLevels.find((n) => effortLabelOf(n) === "高").props["aria-checked"], "true", "过期记住的 off 必须回退预选模型默认档");
+  assert.equal(remLevels.find((n) => effortLabelOf(n) === "高").props["aria-checked"], "true");
   assert.equal(remLevels.find((n) => effortLabelOf(n) === "低").props["aria-checked"], "false");
 
-  // 6) 非 DeepSeek 供应商（vendor-b）照常保留 off，记住的 off 照常预选，[off, high] 仍进入思维强度页
-  const fVendor = navigatorFixture({
-    directory: staticDirectory({ ...dsAccountSnapshot, current: { provider: "deepseek-account", model: "deepseek-chat" } }),
-  });
-  fVendor.expandProviders("vendor-b");
-  fVendor.face.store.patch({
-    effortByModel: { [JSON.stringify(["vendor-b", "qwen3-max"])]: "off" },
-  });
-  findElement(fVendor.openModels(), (n) => n.props["data-depth"] === "3" && textOf(n).includes("Qwen3 Max")).props.onClick();
-  const vendorTree = fVendor.draw();
-  assert.equal(paneOf(vendorTree), "effort");
-  const vendorLevels = collectElements(vendorTree, (n) => n.props["data-depth"] === "4");
-  assert.deepEqual(vendorLevels.map(effortLabelOf), ["关闭", "低", "高"], "非 DeepSeek 供应商照常保留 off");
-  assert.equal(vendorLevels.find((n) => effortLabelOf(n) === "关闭").props["aria-checked"], "true", "非 DeepSeek 供应商记住的 off 照常预选");
-
-  // vendor-b 只有 [off, high] 时（未过滤仍有 2 档）仍进入思维强度页
-  const fVendorTwo = navigatorFixture({
-    directory: staticDirectory({ ...dsAccountSnapshot, current: { provider: "deepseek-account", model: "deepseek-chat" } }),
-  });
-  fVendorTwo.expandProviders("vendor-b");
-  findElement(fVendorTwo.openModels(), (n) => n.props["data-depth"] === "3" && textOf(n).includes("Qwen3 Two")).props.onClick();
-  assert.equal(paneOf(fVendorTwo.draw()), "effort");
-  assert.equal(fVendorTwo.selectCalls.length, 0);
-
-  // 7) 提交前校验：对 deepseek-account 尝试通过旧按钮提交已被隐藏的非默认 "off"，必须被校验拒绝且给出 effortUnavailable 提示
+  // 3) 提交前校验：对 deepseek-account 尝试通过旧按钮提交已被隐藏的非默认 "off"，必须被校验拒绝
   let liveSnapshot = {
     current: { provider: "deepseek-account", model: "deepseek-chat" },
     routable: true,
@@ -4097,13 +4102,10 @@ test("0.5.0：DeepSeek 路由思维强度页隐藏非默认 off，触发器仍�
     failures: [],
     status: "ready",
   };
-  const fCommit = navigatorFixture({
-    directory: { subscribe: () => () => {}, getSnapshot: () => liveSnapshot },
-  });
-  findElement(fCommit.openModels(), (n) => n.props["data-depth"] === "3" && textOf(n).includes("DeepSeek Dynamic")).props.onClick();
+  const fCommit = navigatorFixture({ directory: { subscribe: () => () => {}, getSnapshot: () => liveSnapshot } });
+  findModelRowById(fCommit.openModels(), "deepseek-dynamic").props.onClick();
   const staleOffButton = findElement(fCommit.draw(), (n) => n.props["data-depth"] === "4" && effortLabelOf(n) === "关闭");
-  assert.ok(staleOffButton, "defaultEffort='off' 时先拿到关闭档位按钮");
-  // 快照热更新：defaultEffort 变为 "high"，off 仍在 efforts 里但按 DeepSeek 规则已隐藏
+  assert.ok(staleOffButton);
   liveSnapshot = {
     ...liveSnapshot,
     groups: [
@@ -4118,9 +4120,56 @@ test("0.5.0：DeepSeek 路由思维强度页隐藏非默认 off，触发器仍�
     ],
   };
   staleOffButton.props.onClick();
-  assert.equal(fCommit.selectCalls.length, 0, "提交前校验必须拒绝 deepseek-account 上已隐藏的非默认 off");
-  assert.ok(
-    findElement(fCommit.draw(), (n) => n.props.className === "dsmn_error" && textOf(n) === "effortUnavailable"),
-    "拒绝隐藏的 off 后应显示 effortUnavailable 提示",
+  assert.equal(fCommit.selectCalls.length, 0);
+  assert.ok(findElement(fCommit.draw(), (n) => n.props.className === "dsmn_error" && textOf(n) === "effortUnavailable"));
+});
+
+test("0.5.0：currentEffortLabel 在畸形 efforts 与空/null reasoningEffort 下安全回退", () => {
+  const makeMalformedSnapshot = (reasoningEffort) => ({
+    current: { provider: "deepseek-account", model: "deepseek-flash", reasoningEffort },
+    routable: true,
+    groups: [
+      {
+        id: "deepseek-account",
+        label: "DeepSeek",
+        models: [
+          {
+            id: "deepseek-flash",
+            name: "DeepSeek Flash",
+            reasoning: {
+              efforts: [null, { id: null, name: "bad" }, { id: "off", name: "   " }, { id: "high", name: "高" }],
+              defaultEffort: "high",
+            },
+          },
+        ],
+      },
+    ],
+    failures: [],
+    status: "ready",
+  });
+
+  // 1) reasoningEffort === "off" 且该项 name 为空白：跳过 null / id:null，回退显示 id "off"
+  const fBlankName = navigatorFixture({ directory: staticDirectory(makeMalformedSnapshot("off")) });
+  assert.equal(
+    textOf(findElement(fBlankName.trigger(), (n) => n.props.className === "dsmn_triggerEffort")),
+    "off",
+    "隐藏档位 name 为纯空白时应回退到 effort.id 而非渲染空白",
   );
+
+  // 2) reasoningEffort === null：不得误匹配 { id: null, name: "bad" }，也不得渲染空档位元素
+  const fNullEffort = navigatorFixture({ directory: staticDirectory(makeMalformedSnapshot(null)) });
+  assert.equal(
+    findElement(fNullEffort.trigger(), (n) => n.props.className === "dsmn_triggerEffort"),
+    null,
+    "reasoningEffort 为 null 时不得误匹配 id:null 条目或渲染空标签",
+  );
+
+  // 3) reasoningEffort === ""：不得把空串兜底为 currentEffortLabel 渲染空 span
+  const fEmptyEffort = navigatorFixture({ directory: staticDirectory(makeMalformedSnapshot("")) });
+  assert.equal(
+    findElement(fEmptyEffort.trigger(), (n) => n.props.className === "dsmn_triggerEffort"),
+    null,
+    "reasoningEffort 为空串时不得渲染空 .dsmn_triggerEffort",
+  );
+  assert.equal(fEmptyEffort.trigger().props["aria-label"], "triggerAria：DeepSeek Flash");
 });
