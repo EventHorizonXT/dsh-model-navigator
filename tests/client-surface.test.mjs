@@ -80,7 +80,10 @@ function makeHarness(overrides = {}) {
       if (children.length > 0) next.children = children;
       return { type, props: next, children };
     },
-    useCallback(fn) {
+    useCallback(fn, deps) {
+      const cell = slot(undefined);
+      if (cell.value !== undefined && sameDeps(cell.value.deps, deps)) return cell.value.fn;
+      cell.value = { fn, deps: Array.isArray(deps) ? deps.slice() : deps };
       return fn;
     },
     useMemo(fn) {
@@ -106,7 +109,7 @@ function makeHarness(overrides = {}) {
       };
       return [cell.value[0], set];
     },
-    useSyncExternalStore(_subscribe, getSnapshot) {
+    useSyncExternalStore(subscribe, getSnapshot) {
       const cell = slot(undefined);
       if (overrides.useSyncExternalStore) {
         const forced = overrides.useSyncExternalStore(cursor.element);
@@ -114,6 +117,20 @@ function makeHarness(overrides = {}) {
           cell.value = forced;
           return forced;
         }
+      }
+      if (typeof subscribe === "function" && cell.subscribe !== subscribe) {
+        const prevCleanup = cell.unsubscribe;
+        const currentCell = cell;
+        pendingEffects.push({
+          hooks: currentHooks,
+          index: -1,
+          fn() {
+            if (typeof prevCleanup === "function") prevCleanup();
+            currentCell.subscribe = subscribe;
+            const off = subscribe(() => {});
+            currentCell.unsubscribe = typeof off === "function" ? off : undefined;
+          },
+        });
       }
       // 真实 React 每次渲染都会重读 getSnapshot（订阅回调负责触发重渲染）。
       // 早期只在第一次渲染时读，于是「写入偏好 → 重新渲染」在离线测试里看不到效果，
@@ -185,6 +202,10 @@ function makeHarness(overrides = {}) {
     const batch = pendingEffects.splice(0, pendingEffects.length);
     if (typeof harness.onCommit === "function") harness.onCommit(tree);
     for (const item of batch) {
+      if (item.index < 0) {
+        item.fn();
+        continue;
+      }
       const prev = item.hooks[item.index];
       if (prev !== undefined && prev.hooks === true && typeof prev.cleanup === "function") {
         const cleanupPrev = prev.cleanup;
@@ -690,6 +711,8 @@ function fakeCtx(options = {}) {
       register: (ns, dict) => { localeRegistrations.push([ns, dict]); return () => {}; },
       bind: options.localeBind ?? (() => (key) => key),
       ...(options.resolveText !== undefined ? { resolveText: options.resolveText } : {}),
+      ...(options.localeSubscribe !== undefined ? { subscribe: options.localeSubscribe } : {}),
+      ...(options.localeSnapshot !== undefined ? { getSnapshot: options.localeSnapshot } : {}),
     },
     cordisInspect: {
       register(registration) {
@@ -700,21 +723,38 @@ function fakeCtx(options = {}) {
   };
 
   if (options.withInspect === false) delete services.cordisInspect;
-  // SlotCore 读接口（标签槽位 conversation.input.model.label 用）：labelApi:false 模拟没有读接口的宿主。
+  // SlotCore 读接口（label / options / pane 三个子槽位共用）：labelApi:false 模拟没有读接口的宿主。
   const labelSubscribers = [];
+  const slotSubscribers = new Map();
   if (options.labelApi !== false) {
     services.slots.entriesOfSlot = (key) => {
       if (options.labelEntriesThrow) throw new Error(`slot "${key}" is not declared`);
-      return key === "conversation.input.model.label" ? options.labelEntries ?? [] : [];
+      if (key === "conversation.input.model.label") return options.labelEntries ?? [];
+      if (key === "conversation.input.model.options") return options.optionEntries ?? [];
+      if (key === "conversation.input.model.pane") return options.paneEntries ?? [];
+      return [];
     };
-    services.slots.subscribe = (_key, fn) => {
+    services.slots.subscribe = (key, fn) => {
       labelSubscribers.push(fn);
+      let list = slotSubscribers.get(key);
+      if (list === undefined) {
+        list = [];
+        slotSubscribers.set(key, list);
+      }
+      list.push(fn);
       return () => {
         const at = labelSubscribers.indexOf(fn);
         if (at >= 0) labelSubscribers.splice(at, 1);
+        const keyAt = list.indexOf(fn);
+        if (keyAt >= 0) list.splice(keyAt, 1);
       };
     };
-    services.slots.getVersion = () => options.labelVersion ?? 0;
+    services.slots.getVersion = (key) => {
+      if (key === "conversation.input.model.label") return options.labelVersion ?? 0;
+      if (key === "conversation.input.model.options") return options.optionVersion ?? 0;
+      if (key === "conversation.input.model.pane") return options.paneVersion ?? 0;
+      return 0;
+    };
   }
 
   const ctx = new Proxy({}, {
@@ -750,6 +790,7 @@ function fakeCtx(options = {}) {
     declared,
     accesses,
     labelSubscribers,
+    slotSubscribers,
   };
 }
 
@@ -4172,4 +4213,558 @@ test("0.5.0：currentEffortLabel 在畸形 efforts 与空/null reasoningEffort �
     "reasoningEffort 为空串时不得渲染空 .dsmn_triggerEffort",
   );
   assert.equal(fEmptyEffort.trigger().props["aria-label"], "triggerAria：DeepSeek Flash");
+});
+
+/* ================================================================== *
+ * 0.5.0：统一子槽位桥接（label / options / pane）与详情页交互、键盘、焦点
+ * ================================================================== */
+
+test("0.5.0：options 与 pane 子槽位桥接支持 Agent Teams 形态（排序、标准 props、data-plugin、openPane/reportFailure/dismiss）", () => {
+  const harness = makeHarness();
+  const renderedToasts = [];
+  harness.PrimitivesClient = {
+    Toast(props) {
+      renderedToasts.push(props);
+      return harness.React.createElement("div", { "data-atom": "Toast" }, props.text);
+    },
+  };
+  const seenLabelProps = [];
+  const seenOptionProps = [];
+  const seenPaneProps = [];
+  const useProjection = (name) => (name === "agentTeam" ? { enabled: false } : undefined);
+  const useSession = (sel) => sel({ subagent: null });
+
+  const LabelComp = (p) => {
+    seenLabelProps.push(p);
+    return harness.React.createElement("b", { className: "custom-lbl" }, p.model.name);
+  };
+  const OptionAgentTeam = (p) => {
+    seenOptionProps.push(p);
+    return harness.React.createElement("button", {
+      type: "button",
+      role: "menuitem",
+      "data-model-menu-pane": "agent-team",
+      disabled: p.locked,
+      onClick: () => p.openPane({ key: "agent-team", title: p.t("team.title", { who: "Team" }) }),
+    }, p.t("team.title", { who: "Team" }) + ":" + (p.useProjection("agentTeam").enabled ? "on" : "off"));
+  };
+  const OptionEarly = () => harness.React.createElement("button", { type: "button", role: "menuitem", "data-early": "1" }, "Early");
+  const TeamPane = (p) => {
+    seenPaneProps.push(p);
+    return harness.React.createElement("div", { className: "team-pane" },
+      harness.React.createElement("button", {
+        type: "button",
+        role: "switch",
+        onClick: () => p.reportFailure("team error"),
+      }, p.t("team.toggle")),
+      harness.React.createElement("button", {
+        type: "button",
+        "data-dismiss": "1",
+        onClick: () => p.dismiss(),
+      }, "Dismiss"),
+    );
+  };
+
+  const ctxOptions = {
+    labelEntries: [{ component: LabelComp, locale: "lbl-ns", module: "@local/label" }],
+    optionEntries: [
+      { component: OptionAgentTeam, options: { id: "agent-team", order: 20 }, locale: "agent-team", module: "@deepseek-ai/dsh-client-ui-agent-team" },
+      { component: OptionEarly, options: { id: "early", order: 5 }, module: "@local/early" },
+    ],
+    paneEntries: [
+      {
+        component: TeamPane,
+        options: { key: "agent-team" },
+        locale: "agent-team",
+        module: "@deepseek-ai/dsh-client-ui-agent-team",
+        inject: (sessionId) => ({ injectedSession: sessionId }),
+      },
+    ],
+    localeBind: (ns) => (key, params) => `${ns}:${key}${params && params.who ? "(" + params.who + ")" : ""}`,
+  };
+  const f = navigatorFixture({ useProjection, useSession }, harness, ctxOptions);
+
+  // label 槽位收到 standardProps 且包 data-plugin + data-slot + display:contents
+  const triggerTree = f.trigger();
+  const labelAnchor = findElement(triggerTree, (n) => n.props["data-slot"] === "conversation.input.model.label");
+  assert.ok(labelAnchor, "label 槽位必须包裹 [data-slot=conversation.input.model.label]");
+  assert.equal(labelAnchor.type, "span");
+  assert.equal(labelAnchor.props["data-plugin"], "@local/label");
+  assert.deepEqual(plain(labelAnchor.props.style), { display: "contents" });
+  assert.equal(seenLabelProps[0].useSession, useSession, "label 条目必须收到透传的 standardProps.useSession");
+  assert.equal(seenLabelProps[0].useProjection, useProjection, "label 条目必须收到透传的 standardProps.useProjection");
+  assert.equal(seenLabelProps[0].sessionId, "session-regression");
+
+  // 根菜单渲染 options 槽位，按 order 升序排列并带 data-plugin
+  const rootTree = f.open();
+  const optionsSlot = findElement(rootTree, (n) => n.props["data-slot"] === "conversation.input.model.options");
+  assert.ok(optionsSlot, "根菜单必须渲染 options 子槽位容器");
+  assert.deepEqual(plain(optionsSlot.props.style), { display: "contents" });
+  const items = collectElements(optionsSlot, (n) => n.props["data-slot-item"] === "");
+  assert.equal(items.length, 2);
+  assert.equal(items[0].props["data-plugin"], "@local/early", "options 必须按 order 升序排列");
+  assert.equal(items[1].props["data-plugin"], "@deepseek-ai/dsh-client-ui-agent-team", "options 项必须带 data-plugin 兼容样式作用域");
+  assert.deepEqual(plain(items[1].props.style), { display: "contents" });
+
+  // 验证 options 条目收到 standardProps、t(key, params)、locked、openPane、dismiss、reportFailure
+  const optProps = seenOptionProps[0];
+  assert.equal(optProps.useSession, useSession);
+  assert.equal(optProps.useProjection, useProjection);
+  assert.equal(optProps.sessionId, "session-regression");
+  assert.equal(optProps.t("team.title", { who: "Team" }), "agent-team:team.title(Team)");
+  assert.equal(optProps.locked, false);
+  assert.equal(typeof optProps.openPane, "function");
+  assert.equal(typeof optProps.dismiss, "function");
+  assert.equal(typeof optProps.reportFailure, "function");
+
+  // 点击 openPane 切入 detail 页
+  findElement(rootTree, (n) => n.props["data-model-menu-pane"] === "agent-team").props.onClick();
+  const detailTree = f.draw();
+  const menu = findElement(detailTree, (n) => n.props.className === "dsmn_menu");
+  assert.equal(menu.props["data-pane"], "detail");
+  assert.equal(menu.props.role, "group");
+  assert.equal(menu.props["aria-label"], "agent-team:team.title(Team)");
+  assert.equal(menu.props.tabIndex, -1);
+  const paneSlot = findElement(detailTree, (n) => n.props["data-slot"] === "conversation.input.model.pane");
+  assert.ok(paneSlot, "detail 页必须渲染 [data-slot=conversation.input.model.pane]");
+  assert.equal(paneSlot.props["data-plugin"], "@deepseek-ai/dsh-client-ui-agent-team");
+  assert.deepEqual(plain(paneSlot.props.style), { display: "contents" });
+  assert.equal(seenPaneProps[0].injectedSession, "session-regression");
+  assert.equal(seenPaneProps[0].useSession, useSession);
+  assert.equal(seenPaneProps[0].useProjection, useProjection);
+  assert.equal(seenPaneProps[0].locked, false);
+  assert.equal(seenPaneProps[0].t("team.toggle"), "agent-team:team.toggle");
+
+  // 验证 DIAG.childSlots 与 ModelNavigatorDiag.probe 在 detail 打开态的计数
+  const diagOpen = f.window.__DSMN_DIAG__.childSlots;
+  assert.equal(diagOpen.options.api, true);
+  assert.equal(diagOpen.options.count, 2);
+  assert.ok(diagOpen.options.renders >= 2);
+  assert.equal(diagOpen.options.errors, 0);
+  assert.equal(diagOpen.pane.api, true);
+  assert.equal(diagOpen.pane.activeKey, "agent-team");
+  assert.ok(diagOpen.pane.renders >= 1);
+  assert.equal(diagOpen.pane.errors, 0);
+  const probed = f.inspectRegistrations[0].query("probe", null, {});
+  assert.deepEqual(plain(probed.diag.childSlots), plain(diagOpen), "ModelNavigatorDiag.probe 必须导出完整 childSlots 诊断");
+  assert.equal(JSON.parse(JSON.stringify(probed)).diag.childSlots.pane.activeKey, "agent-team");
+
+  // reportFailure 同时触发界面 notice 与官方 Toast
+  findElement(detailTree, (n) => n.props.role === "switch").props.onClick();
+  const afterFailure = f.draw();
+  assert.ok(findElement(afterFailure, (n) => n.props.className === "dsmn_error" && textOf(n).includes("team error")), "reportFailure 应在菜单内显示错误提示");
+  assert.ok(findElement(afterFailure, (n) => n.props["data-atom"] === "Toast" && textOf(n) === "team error"), "有 Toast 时 reportFailure 也必须触发 Toast");
+  assert.equal(renderedToasts[renderedToasts.length - 1].text, "team error");
+
+  // dismiss 立即关闭并同步将焦点还给触发器
+  const focusLog = [];
+  findElement(afterFailure, (n) => n.props.className === "dsmn_trigger").props.ref.current = { focus() { focusLog.push("trigger"); } };
+  findElement(afterFailure, (n) => n.props["data-dismiss"] === "1").props.onClick();
+  assert.deepEqual(focusLog, ["trigger"], "dismiss 必须同步（不经微任务）将焦点还给触发器");
+  assert.equal(paneOf(f.draw()), null);
+  assert.equal(f.window.__DSMN_DIAG__.childSlots.pane.activeKey, null, "关闭后 pane.activeKey 必须复位为 null");
+});
+
+test("0.5.0：detail 页键盘与焦点（自动聚焦菜单容器、Escape/Shift+Tab 返回并聚焦 data-model-menu-pane、Tab 关闭、条目卸载退回 root、detail 页文字可选中）", async () => {
+  const harness = makeHarness();
+  const paneEntries = [{
+    component: () => harness.React.createElement("div", { className: "pane-body" }, "detail prose"),
+    options: { key: "team" },
+    module: "@deepseek-ai/dsh-client-ui-agent-team",
+  }];
+  const ctxOptions = {
+    optionEntries: [{
+      component: (p) => harness.React.createElement("button", {
+        type: "button",
+        role: "menuitem",
+        "data-model-menu-pane": "team",
+        onClick: () => p.openPane({ key: "team", title: "Team" }),
+      }, "Team"),
+      options: { id: "team" },
+    }],
+    paneEntries,
+    paneVersion: 0,
+  };
+  const f = navigatorFixture({}, harness, ctxOptions);
+  const log = [];
+  const teamBtn = {
+    getAttribute(name) { return name === "data-model-menu-pane" ? "team" : null; },
+    disabled: false,
+    focus() { log.push("team-btn"); },
+  };
+  const proseNode = {
+    closest() { return null; },
+  };
+  const buttonNode = {
+    closest(sel) { return sel === "button" ? buttonNode : null; },
+  };
+  const inputNode = {
+    closest(sel) { return sel.includes("input") ? inputNode : null; },
+  };
+  const insideNodes = new Set([proseNode, buttonNode, inputNode]);
+  let activeInMenu = false;
+  const menuNode = {
+    contains(target) {
+      if (target === f.document.activeElement) return activeInMenu;
+      return insideNodes.has(target);
+    },
+    focus() { log.push("menu"); },
+    querySelectorAll(sel) { return sel.includes("data-model-menu-pane") ? [teamBtn] : [teamBtn]; },
+  };
+  const triggerNode = { focus() { log.push("trigger"); } };
+  f.harness.onCommit = (tree) => {
+    const trig = findElement(tree, (n) => n.props.className === "dsmn_trigger");
+    if (trig && trig.props.ref) trig.props.ref.current = triggerNode;
+    const menu = findElement(tree, (n) => n.props.className === "dsmn_menu");
+    if (menu && menu.props.ref) menu.props.ref.current = menuNode;
+  };
+
+  // 1) 进入 detail 页且 document.activeElement 不在菜单内时聚焦 popoverRef.current
+  let tree = f.open();
+  f.document.activeElement = triggerNode;
+  activeInMenu = false;
+  log.length = 0;
+  findElement(tree, (n) => n.props["data-model-menu-pane"] === "team").props.onClick();
+  tree = f.draw();
+  assert.equal(paneOf(tree), "detail");
+  assert.deepEqual(log, ["menu"], "detail 子面板未 autoFocus 时应聚焦菜单容器");
+
+  // 2) detail 页内方向键不被根 onKeyDown 劫持或退回
+  for (const arrow of ["ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight"]) {
+    let prevented = false;
+    findElement(tree, (n) => n.props.className === "dsmn_root").props.onKeyDown(
+      keyEvent(arrow, menuNode, { preventDefault() { prevented = true; } }),
+    );
+    assert.equal(prevented, false, `detail 页内 ${arrow} 不得被菜单根 preventDefault`);
+    assert.equal(paneOf(f.draw()), "detail", `detail 页内 ${arrow} 不得退回 root`);
+  }
+
+  // 3) detail 页 onMouseDown：点非按钮说明文字不 preventDefault，点按钮仍 preventDefault
+  let detailProsePrevented = false;
+  findElement(tree, (n) => n.props.className === "dsmn_root").props.onMouseDown({
+    target: proseNode,
+    preventDefault() { detailProsePrevented = true; },
+  });
+  assert.equal(detailProsePrevented, false, "detail 页点击说明文字不得 preventDefault，保留文字可选中");
+
+  let detailBtnPrevented = false;
+  findElement(tree, (n) => n.props.className === "dsmn_root").props.onMouseDown({
+    target: buttonNode,
+    preventDefault() { detailBtnPrevented = true; },
+  });
+  assert.equal(detailBtnPrevented, true, "detail 页点击按钮仍应 preventDefault 防止 WebKit 先失焦");
+
+  // 4) Escape 返回 root 并聚焦 [data-model-menu-pane="team"]
+  log.length = 0;
+  findElement(tree, (n) => n.props.className === "dsmn_root").props.onKeyDown(keyEvent("Escape", menuNode));
+  tree = f.draw();
+  assert.equal(paneOf(tree), "root");
+  assert.deepEqual(log, ["team-btn"], "Escape 从 detail 返回应聚焦匹配 data-model-menu-pane 的按钮");
+
+  // 5) 非 detail 页 onMouseDown：点非交互 chrome 时 preventDefault，点 input 时不 preventDefault
+  let rootChromePrevented = false;
+  findElement(tree, (n) => n.props.className === "dsmn_root").props.onMouseDown({
+    target: proseNode,
+    preventDefault() { rootChromePrevented = true; },
+  });
+  assert.equal(rootChromePrevented, true, "非 detail 页点击菜单内非交互 chrome 应 preventDefault 防失焦关闭");
+
+  let rootInputPrevented = false;
+  findElement(tree, (n) => n.props.className === "dsmn_root").props.onMouseDown({
+    target: inputNode,
+    preventDefault() { rootInputPrevented = true; },
+  });
+  assert.equal(rootInputPrevented, false, "非 detail 页点击 input 等可聚焦控件不得 preventDefault");
+
+  // 6) 若 detail 子面板已把焦点放入菜单内（autoFocus），不得抢回焦点到 menu 容器
+  activeInMenu = true;
+  f.document.activeElement = { autoFocused: true };
+  log.length = 0;
+  findElement(tree, (n) => n.props["data-model-menu-pane"] === "team").props.onClick();
+  tree = f.draw();
+  assert.equal(paneOf(tree), "detail");
+  assert.deepEqual(log, [], "activeElement 已在菜单内时不得抢夺焦点");
+
+  // 7) Shift+Tab 返回 root 并恢复焦点
+  activeInMenu = false;
+  f.document.activeElement = triggerNode;
+  log.length = 0;
+  findElement(tree, (n) => n.props.className === "dsmn_root").props.onKeyDown(keyEvent("Tab", menuNode, { shiftKey: true }));
+  tree = f.draw();
+  assert.equal(paneOf(tree), "root");
+  assert.deepEqual(log, ["team-btn"], "Shift+Tab 从 detail 返回应聚焦匹配按钮");
+
+  // 8) 普通 Tab 关闭菜单并归还焦点到触发器
+  findElement(tree, (n) => n.props["data-model-menu-pane"] === "team").props.onClick();
+  tree = f.draw();
+  log.length = 0;
+  findElement(tree, (n) => n.props.className === "dsmn_root").props.onKeyDown(keyEvent("Tab", menuNode));
+  assert.equal(paneOf(f.draw()), null, "detail 页按普通 Tab 应关闭菜单");
+  await flush();
+  assert.deepEqual(log, ["trigger"], "detail 页普通 Tab 关闭后应归还焦点到触发器");
+
+  // 9) 打开 detail 页期间对应 pane 注册被卸载并触发 slot 版本更新后自动退回 root
+  tree = f.open();
+  findElement(tree, (n) => n.props["data-model-menu-pane"] === "team").props.onClick();
+  assert.equal(paneOf(f.draw()), "detail");
+  log.length = 0;
+  paneEntries.length = 0;
+  ctxOptions.paneVersion = 1;
+  for (const fn of f.labelSubscribers.slice()) fn();
+  f.draw();
+  tree = f.draw();
+  assert.equal(paneOf(tree), "root", "detail 条目卸载后必须自动退回 root");
+  assert.deepEqual(log, ["team-btn"], "卸载退回 root 后也应恢复焦点");
+});
+
+test("0.5.0：子槽位 entry.inject 的 hooks 与 keyedHooks 自动绑定为 selector hook，且不透传原始键", () => {
+  const harness = makeHarness();
+  let counterSubscribed = 0;
+  const counterSource = {
+    value: { count: 7, tag: "a" },
+    subscribe() { counterSubscribed += 1; return () => {}; },
+    getSnapshot() { return this.value; },
+  };
+  const keyedSnapshots = new Map([
+    ["session-regression", { id: "session-regression", label: "default" }],
+    ["other-session", { id: "other-session", label: "other" }],
+    ["other-session::status", { state: "active" }],
+  ]);
+  const itemResolver = (key, member) => {
+    if (key === "boom") throw new Error("resolver boom");
+    const lookupKey = member === undefined ? key : `${key}::${member}`;
+    if (!keyedSnapshots.has(lookupKey)) return undefined;
+    return {
+      subscribe: () => () => {},
+      getSnapshot: () => keyedSnapshots.get(lookupKey),
+    };
+  };
+
+  const observed = [];
+  const HookConsumer = (p) => {
+    const raw = p.useCounter();
+    const count = p.useCounter((s) => s.count);
+    const stableSlice = p.useCounter(
+      (s) => ({ count: s.count }),
+      (left, right) => left.count === right.count,
+    );
+    const defaultKeyed = p.useItem((s) => s.id);
+    const explicitKeyed = p.useItem("other-session", (s) => s.label);
+    const memberKeyed = p.useItem("other-session", "status");
+    const absentKeyed = p.useItem("boom", (s) => s);
+    observed.push({
+      hasRawHooks: "hooks" in p,
+      hasRawKeyed: "keyedHooks" in p,
+      hasDummy: "useDummy" in p,
+      hasBadObs: "useBadObs" in p,
+      hasBadKeyed: "useBadKeyed" in p,
+      raw,
+      count,
+      stableSlice,
+      defaultKeyed,
+      explicitKeyed,
+      memberKeyed,
+      absentKeyed,
+    });
+    return harness.React.createElement("button", { type: "button", role: "menuitem" }, String(count));
+  };
+
+  const f = navigatorFixture({}, harness, {
+    optionEntries: [{
+      component: HookConsumer,
+      options: { id: "hooks-test", order: 1 },
+      inject: () => ({
+        plainValue: 42,
+        hooks: {
+          counter: counterSource,
+          dummy() {},
+          badObs: { subscribe: "nope" },
+        },
+        keyedHooks: {
+          item: itemResolver,
+          badKeyed: { notAFunction: true },
+        },
+      }),
+    }],
+  });
+
+  f.open();
+  assert.equal(observed.length, 1);
+  const first = observed[0];
+  assert.equal(first.hasRawHooks, false, "不得透传原始 hooks 键");
+  assert.equal(first.hasRawKeyed, false, "不得透传原始 keyedHooks 键");
+  assert.equal(first.hasDummy, false, "非 observable 函数成员应安全忽略");
+  assert.equal(first.hasBadObs, false, "非 observable 对象成员应安全忽略");
+  assert.equal(first.hasBadKeyed, false, "非函数 keyedHooks 成员应安全忽略");
+  assert.equal(first.raw.count, 7);
+  assert.equal(first.count, 7);
+  assert.equal(first.stableSlice.count, 7);
+  assert.equal(first.defaultKeyed, "session-regression", "keyedHooks 单参 selector 应默认使用 sessionId");
+  assert.equal(first.explicitKeyed, "other", "keyedHooks 应支持 (key, selector)");
+  assert.deepEqual(plain(first.memberKeyed), { state: "active" }, "keyedHooks 应支持 (key, member)");
+  assert.equal(first.absentKeyed, undefined, "resolver 抛错时应安全退回 undefined");
+  assert.ok(counterSubscribed >= 1, "bindObservableHook 必须订阅底层 observable");
+
+  // 修改无关字段 tag：custom equal 返回 true，保持同一对象引用
+  counterSource.value = { count: 7, tag: "b" };
+  f.draw();
+  assert.equal(observed[1].stableSlice, first.stableSlice, "custom equal 判定相等时应复用上次缓存引用");
+
+  // 修改 count 字段：反映新值并更新引用
+  counterSource.value = { count: 8, tag: "b" };
+  f.draw();
+  assert.equal(observed[2].count, 8);
+  assert.equal(observed[2].stableSlice.count, 8);
+  assert.notEqual(observed[2].stableSlice, first.stableSlice);
+});
+
+test("0.5.0：options 与 pane 条目抛错由独立错误边界隔离为 data-slot-error，不影响主菜单与兄弟条目", () => {
+  const harness = makeHarness();
+  const GoodOption = (p) => harness.React.createElement("div", null,
+    harness.React.createElement("button", {
+      type: "button", role: "menuitem", "data-good-option": "1",
+      onClick: () => p.openPane({ key: "crash-render", title: "Crash Render" }),
+    }, "Open Crash Render"),
+    harness.React.createElement("button", {
+      type: "button", role: "menuitem", "data-open-inject-crash": "1",
+      onClick: () => p.openPane({ key: "crash-inject", title: "Crash Inject" }),
+    }, "Open Crash Inject"),
+  );
+  const BadOption = () => { throw new Error("option render boom"); };
+  const BadInjectOption = () => harness.React.createElement("button", { type: "button" }, "never");
+  const CrashPane = () => { throw new Error("pane render boom"); };
+  const InjectCrashPane = () => harness.React.createElement("div", null, "never");
+
+  const f = navigatorFixture({}, harness, {
+    optionEntries: [
+      { component: GoodOption, options: { id: "good", order: 1 }, module: "@local/good" },
+      { component: BadOption, options: { id: "bad-render", order: 2 }, module: "@local/bad-render" },
+      {
+        component: BadInjectOption,
+        options: { id: "bad-inject", order: 3 },
+        module: "@local/bad-inject",
+        inject: () => { throw new Error("option inject boom"); },
+      },
+    ],
+    paneEntries: [
+      { component: CrashPane, options: { key: "crash-render" }, module: "@local/crash-render" },
+      {
+        component: InjectCrashPane,
+        options: { key: "crash-inject" },
+        module: "@local/crash-inject",
+        inject: () => { throw new Error("pane inject boom"); },
+      },
+    ],
+  });
+
+  // 1) options 渲染抛错与 inject 抛错各自隔离为 data-slot-error，主菜单与兄弟条目照常渲染
+  const rootTree = f.open();
+  const optionErrors = collectElements(rootTree, (n) => n.props["data-slot-error"] === "conversation.input.model.options");
+  assert.equal(optionErrors.length, 2, "options 渲染崩溃与 inject 崩溃均应隔离为 data-slot-error");
+  assert.ok(findElement(rootTree, (n) => n.props["data-good-option"] === "1"), "兄弟 options 条目必须照常渲染");
+  assert.ok(findElement(rootTree, (n) => n.props["data-cell"] === "model"), "主菜单模型 cell 不受影响");
+  assert.ok(findElement(rootTree, (n) => n.props["data-cell"] === "effort"), "主菜单思维强度 cell 不受影响");
+  assert.equal(f.window.__DSMN_DIAG__.childSlots.options.errors, 2);
+
+  // 2) pane 渲染抛错隔离为 data-slot-error，且 Escape 仍可返回 root
+  findElement(rootTree, (n) => n.props["data-good-option"] === "1").props.onClick();
+  const crashPaneTree = f.draw();
+  assert.equal(paneOf(crashPaneTree), "detail");
+  assert.ok(findElement(crashPaneTree, (n) => n.props["data-slot-error"] === "conversation.input.model.pane"), "pane 渲染抛错应呈现 data-slot-error");
+  assert.equal(f.window.__DSMN_DIAG__.childSlots.pane.errors, 1);
+  assert.equal(f.window.__DSMN_DIAG__.childSlots.pane.lastError, "pane render boom");
+  findElement(crashPaneTree, (n) => n.props.className === "dsmn_root").props.onKeyDown(keyEvent("Escape", null));
+  const backTree = f.draw();
+  assert.equal(paneOf(backTree), "root", "pane 崩溃后按 Escape 仍必须可返回 root");
+
+  // 3) pane 的 entry.inject 抛错同样隔离为 data-slot-error，且 Escape 仍可返回 root
+  findElement(backTree, (n) => n.props["data-open-inject-crash"] === "1").props.onClick();
+  const injectCrashTree = f.draw();
+  assert.equal(paneOf(injectCrashTree), "detail");
+  assert.ok(findElement(injectCrashTree, (n) => n.props["data-slot-error"] === "conversation.input.model.pane"), "pane inject 抛错应呈现 data-slot-error");
+  assert.equal(f.window.__DSMN_DIAG__.childSlots.pane.errors, 2);
+  assert.equal(f.window.__DSMN_DIAG__.childSlots.pane.lastError, "pane inject boom");
+  findElement(injectCrashTree, (n) => n.props.className === "dsmn_root").props.onKeyDown(keyEvent("Escape", null));
+  assert.equal(paneOf(f.draw()), "root", "pane inject 崩溃后按 Escape 仍必须可返回 root");
+});
+
+test("0.5.0：根层方向键可遍历插件 options 菜单项，locale revision 变化时子条目拿到新 t 引用与新文案", () => {
+  const harness = makeHarness();
+  let lang = "zh";
+  let localeRev = 0;
+  const localeListeners = [];
+  const seenT = [];
+  // 模拟真实宿主 locale.bind(ns) 返回稳定底层函数，校验桥接层在 revision 变化时仍派发新 t 引用
+  const stableTranslators = new Map();
+  const OptionBtn = (p) => {
+    seenT.push(p.t);
+    return harness.React.createElement(
+      "button",
+      { type: "button", role: "menuitem" },
+      p.t("team.greet", { name: "DSH" }),
+    );
+  };
+  const f = navigatorFixture({}, harness, {
+    optionEntries: [{ component: OptionBtn, options: { id: "team" }, locale: "agent-team" }],
+    localeBind: (ns) => {
+      if (!stableTranslators.has(ns)) {
+        stableTranslators.set(ns, (key, params) => `${lang}:${ns}:${key}:${params?.name ?? ""}`);
+      }
+      return stableTranslators.get(ns);
+    },
+    localeSubscribe: (fn) => {
+      localeListeners.push(fn);
+      return () => {
+        const at = localeListeners.indexOf(fn);
+        if (at >= 0) localeListeners.splice(at, 1);
+      };
+    },
+    localeSnapshot: () => ({ revision: localeRev }),
+  });
+
+  const tree = f.open();
+  const focusLog = [];
+  let teamClicked = 0;
+  const modelCell = { disabled: false, focus() { focusLog.push("model"); } };
+  const effortCell = { disabled: false, focus() { focusLog.push("effort"); } };
+  const teamCell = {
+    disabled: false,
+    focus() { focusLog.push("team"); },
+    click() { teamClicked += 1; },
+  };
+  const menuEl = findElement(tree, (n) => n.props.className === "dsmn_menu");
+  menuEl.props.ref.current = {
+    querySelectorAll() { return [modelCell, effortCell, teamCell]; },
+  };
+
+  // ArrowDown / ArrowUp 穿过模型、思维强度与插件按钮
+  const rootEl = findElement(tree, (n) => n.props.className === "dsmn_root");
+  rootEl.props.onKeyDown(keyEvent("ArrowDown", effortCell));
+  assert.equal(focusLog[focusLog.length - 1], "team", "ArrowDown 应能落到插件注入的 options 按钮");
+  rootEl.props.onKeyDown(keyEvent("ArrowUp", teamCell));
+  assert.equal(focusLog[focusLog.length - 1], "effort", "ArrowUp 应能从插件按钮返回上一项");
+
+  // ArrowRight 可激活插件按钮
+  let rightPrevented = false;
+  rootEl.props.onKeyDown(keyEvent("ArrowRight", teamCell, { preventDefault() { rightPrevented = true; } }));
+  assert.equal(rightPrevented, true);
+  assert.equal(teamClicked, 1, "根层 ArrowRight 应激活聚焦的插件 options 按钮");
+
+  // 无 querySelectorAll 时回退到 itemRefs
+  menuEl.props.ref.current = {};
+  const fallbackLog = [];
+  const itemNodes = attachFocusRefs(tree, fallbackLog);
+  assert.equal(itemNodes.length, 2, "根层内置 cell 应为模型与思维强度 2 项");
+  rootEl.props.onKeyDown(keyEvent("ArrowDown", itemNodes[0].node));
+  assert.equal(fallbackLog[fallbackLog.length - 1], "item-1", "无 querySelectorAll 时应回退 itemRefs 移动焦点");
+
+  // locale revision 变化后子条目收到新函数引用的 t 并渲染带参数的新文案
+  assert.ok(textOf(tree).includes("zh:agent-team:team.greet:DSH"));
+  assert.ok(localeListeners.length >= 1, "必须已向宿主 locale.subscribe 注册订阅者");
+  lang = "en";
+  localeRev = 1;
+  for (const fn of localeListeners.slice()) fn();
+  const updated = f.draw();
+  assert.ok(textOf(updated).includes("en:agent-team:team.greet:DSH"), "locale 切换后应渲染新语言及模板参数文案");
+  assert.notEqual(seenT[0], seenT[seenT.length - 1], "locale revision 变化后子条目应拿到新函数引用的 t");
 });
