@@ -585,13 +585,39 @@
       getSnapshot: function () { return undefined; }
     };
     var IDENTITY_T = function (key) { return key; };
+    var IDENTITY_SELECTOR = function (value) { return value; };
+    var RETURN_UNDEFINED = function () { return undefined; };
     var EMPTY_FACE = { ok: true, props: null };
+    var INJECT_OMIT = { hooks: true, keyedHooks: true };
     var NO_DEFAULT_KEY = {};
+    var ENTRY_FACE_ID_LIMIT = 32;
+    var KEYED_HOOK_LIMIT = 64;
     var entryIdentitySeq = 0;
     var entryIdentityMap = new WeakMap();
+    var sessionBindingSeq = 0;
+    var sessionBindingIds = new WeakMap();
     var observableHookCache = new WeakMap();
     var keyedHookCache = new WeakMap();
     var entryFaces = new WeakMap();
+
+    function sameValue(a, b) {
+      if (typeof Object.is === "function") return Object.is(a, b);
+      return (a === b && (a !== 0 || 1 / a === 1 / b)) || (a !== a && b !== b);
+    }
+
+    function isUnsafePropKey(key) {
+      return key === "__proto__" || key === "constructor" || key === "prototype";
+    }
+
+    function setBoundedMap(map, key, value, limit) {
+      if (map.has(key)) map.delete(key);
+      map.set(key, value);
+      while (map.size > limit) {
+        var oldest = map.keys().next();
+        if (oldest.done) break;
+        map.delete(oldest.value);
+      }
+    }
 
     function entryIdentityKey(entry) {
       if (entry === null || entry === undefined || (typeof entry !== "object" && typeof entry !== "function")) return 0;
@@ -602,6 +628,27 @@
         entryIdentityMap.set(entry, id);
       }
       return id;
+    }
+
+    function sessionScopeKeyOf(bridge, sessionId) {
+      var binding = null;
+      if (bridge !== null && bridge !== undefined && typeof bridge.bindingOf === "function") {
+        try {
+          binding = bridge.bindingOf(sessionId);
+        } catch (error) {
+          binding = null;
+        }
+      }
+      if (binding !== null && binding !== undefined && (typeof binding === "object" || typeof binding === "function")) {
+        var gen = sessionBindingIds.get(binding);
+        if (gen === undefined) {
+          sessionBindingSeq += 1;
+          gen = sessionBindingSeq;
+          sessionBindingIds.set(binding, gen);
+        }
+        return { binding: binding, scopeKey: "b" + String(gen) };
+      }
+      return { binding: null, scopeKey: "s" + String(sessionId) };
     }
 
     function slotEntryModule(entry) {
@@ -634,18 +681,59 @@
       };
       var getSnapshot = function () { return source.getSnapshot(); };
       var hook = function useBoundSnapshot(selector, equal) {
-        var snap = React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
-        var cacheRef = React.useRef(null);
-        if (cacheRef.current === null) cacheRef.current = { initialized: false, value: undefined };
-        var next = typeof selector === "function" ? selector(snap) : snap;
-        var cache = cacheRef.current;
-        if (cache.initialized) {
-          var same = typeof equal === "function" ? equal(cache.value, next) : Object.is(cache.value, next);
-          if (same) return cache.value;
+        var instRef = React.useRef(null);
+        if (instRef.current === null) {
+          instRef.current = { hasValue: false, value: undefined, source: null };
         }
-        cache.initialized = true;
-        cache.value = next;
-        return next;
+        var inst = instRef.current;
+        var selectFn = typeof selector === "function" ? selector : IDENTITY_SELECTOR;
+        var equalFn = typeof equal === "function" ? equal : sameValue;
+        var getSelection = React.useMemo(
+          function () {
+            var hasMemo = false;
+            var memoizedSnapshot;
+            var memoizedSelection;
+            return function readSelection() {
+              var nextSnapshot = getSnapshot();
+              if (!hasMemo) {
+                hasMemo = true;
+                memoizedSnapshot = nextSnapshot;
+                var nextSelection = selectFn(nextSnapshot);
+                if (inst.hasValue && inst.source === source) {
+                  var currentSelection = inst.value;
+                  if (sameValue(currentSelection, nextSelection) || (equalFn !== sameValue && equalFn(currentSelection, nextSelection))) {
+                    memoizedSelection = currentSelection;
+                    return currentSelection;
+                  }
+                }
+                memoizedSelection = nextSelection;
+                return nextSelection;
+              }
+              if (sameValue(memoizedSnapshot, nextSnapshot)) {
+                return memoizedSelection;
+              }
+              var updatedSelection = selectFn(nextSnapshot);
+              if (sameValue(memoizedSelection, updatedSelection) || (equalFn !== sameValue && equalFn(memoizedSelection, updatedSelection))) {
+                memoizedSnapshot = nextSnapshot;
+                return memoizedSelection;
+              }
+              memoizedSnapshot = nextSnapshot;
+              memoizedSelection = updatedSelection;
+              return updatedSelection;
+            };
+          },
+          [source, getSnapshot, selectFn, equalFn]
+        );
+        var value = React.useSyncExternalStore(subscribe, getSelection, getSelection);
+        React.useEffect(
+          function () {
+            inst.hasValue = true;
+            inst.value = value;
+            inst.source = source;
+          },
+          [value, source]
+        );
+        return value;
       };
       observableHookCache.set(source, hook);
       return hook;
@@ -689,10 +777,11 @@
         } catch (error) {
           resolved = undefined;
         }
-        var src = isObservableSource(resolved) ? resolved : ABSENT_OBSERVABLE;
-        return bindObservableHook(src)(selector, eq);
+        return isObservableSource(resolved)
+          ? bindObservableHook(resolved)(selector, eq)
+          : bindObservableHook(ABSENT_OBSERVABLE)(RETURN_UNDEFINED, sameValue);
       };
-      perResolver.set(cacheKey, hook);
+      setBoundedMap(perResolver, cacheKey, hook, KEYED_HOOK_LIMIT);
       return hook;
     }
 
@@ -700,6 +789,14 @@
       try {
         DIAG.label.errors += 1;
         DIAG.label.lastError = describeError(error);
+      } catch (ignored) {
+        /* 诊断不能反噬渲染 */
+      }
+    }
+
+    function recordLabelFallback() {
+      try {
+        DIAG.label.fallbacks += 1;
       } catch (ignored) {
         /* 诊断不能反噬渲染 */
       }
@@ -730,62 +827,73 @@
       SlotEntryBoundary = function DsmnSlotEntryBoundary(props) {
         React.Component.call(this, props);
         this.state = { failed: false };
-        this._reportedFallback = false;
       };
       SlotEntryBoundary.prototype = Object.create(React.Component.prototype);
       SlotEntryBoundary.prototype.constructor = SlotEntryBoundary;
       SlotEntryBoundary.getDerivedStateFromError = function () { return { failed: true }; };
       SlotEntryBoundary.prototype.componentDidCatch = function (error) {
-        if (this.props !== null && this.props !== undefined && typeof this.props.onError === "function") {
-          try {
-            this.props.onError(error);
-          } catch (ignored) {
-            /* 诊断不能反噬渲染 */
+        if (this.props !== null && this.props !== undefined) {
+          if (typeof this.props.onError === "function") {
+            try {
+              this.props.onError(error);
+            } catch (ignored) {
+              /* 诊断不能反噬渲染 */
+            }
+          }
+          if (typeof this.props.onFallback === "function") {
+            try {
+              this.props.onFallback();
+            } catch (ignored) {
+              /* 诊断不能反噬渲染 */
+            }
           }
         }
       };
       SlotEntryBoundary.prototype.render = function () {
         if (this.state !== null && this.state !== undefined && this.state.failed === true) {
-          if (!this._reportedFallback) {
-            this._reportedFallback = true;
-            if (this.props !== null && this.props !== undefined && typeof this.props.onFallback === "function") {
-              try {
-                this.props.onFallback();
-              } catch (ignored) {
-                /* 诊断不能反噬渲染 */
-              }
-            }
-          }
           return this.props.fallback === undefined ? null : this.props.fallback;
         }
         return this.props.children;
       };
     }
 
-    /** 条目自己的 inject 结果：按 (entry × sessionId) 缓存，并把 hooks / keyedHooks 绑定为 selector hook。 */
-    function entryFaceOf(entry, sessionId, onError) {
-      if (entry === null || entry === undefined || typeof entry.inject !== "function") return EMPTY_FACE;
-      var bySession = entryFaces.get(entry);
-      if (bySession === undefined) {
-        bySession = new Map();
-        entryFaces.set(entry, bySession);
+    function copyOwnProps(target, source, omit) {
+      if (source === null || source === undefined || typeof source !== "object") return;
+      var keys = Object.keys(source);
+      for (var i = 0; i < keys.length; i += 1) {
+        var key = keys[i];
+        if (isUnsafePropKey(key)) continue;
+        if (omit !== undefined && omit !== null && Object.prototype.hasOwnProperty.call(omit, key)) continue;
+        target[key] = source[key];
       }
-      if (bySession.has(sessionId)) return bySession.get(sessionId);
+    }
+
+    /** 条目自己的 inject 结果：优先按 (entry × binding) WeakMap 缓存，无 binding 时按有界 Map 缓存。 */
+    function entryFaceOf(entry, sessionId, binding, onError) {
+      if (entry === null || entry === undefined || typeof entry.inject !== "function") return EMPTY_FACE;
+      var store = entryFaces.get(entry);
+      if (store === undefined) {
+        store = { byBinding: new WeakMap(), byId: new Map() };
+        entryFaces.set(entry, store);
+      }
+      var hasBinding = binding !== null && binding !== undefined && (typeof binding === "object" || typeof binding === "function");
+      if (hasBinding) {
+        if (store.byBinding.has(binding)) return store.byBinding.get(binding);
+      } else if (store.byId.has(sessionId)) {
+        return store.byId.get(sessionId);
+      }
       var result;
       try {
         var raw = entry.inject(sessionId);
         if (raw !== null && raw !== undefined && typeof raw === "object" && !Array.isArray(raw)) {
           var face = {};
-          var keys = Object.keys(raw);
-          for (var i = 0; i < keys.length; i += 1) {
-            if (keys[i] !== "hooks" && keys[i] !== "keyedHooks") face[keys[i]] = raw[keys[i]];
-          }
+          copyOwnProps(face, raw, INJECT_OMIT);
           if (raw.hooks !== null && raw.hooks !== undefined && typeof raw.hooks === "object" && !Array.isArray(raw.hooks)) {
             var hookKeys = Object.keys(raw.hooks);
             for (var hi = 0; hi < hookKeys.length; hi += 1) {
               var hookKey = hookKeys[hi];
               var hookProp = standardHookPropName(hookKey);
-              if (hookProp !== "" && isObservableSource(raw.hooks[hookKey])) {
+              if (hookProp !== "" && !isUnsafePropKey(hookProp) && isObservableSource(raw.hooks[hookKey])) {
                 face[hookProp] = bindObservableHook(raw.hooks[hookKey]);
               }
             }
@@ -795,7 +903,7 @@
             for (var ki = 0; ki < keyedKeys.length; ki += 1) {
               var keyedKey = keyedKeys[ki];
               var keyedProp = standardHookPropName(keyedKey);
-              if (keyedProp !== "" && typeof raw.keyedHooks[keyedKey] === "function") {
+              if (keyedProp !== "" && !isUnsafePropKey(keyedProp) && typeof raw.keyedHooks[keyedKey] === "function") {
                 face[keyedProp] = bindKeyedObservableHook(raw.keyedHooks[keyedKey], sessionId);
               }
             }
@@ -808,11 +916,41 @@
         if (typeof onError === "function") onError(error);
         result = { ok: false, props: null };
       }
-      bySession.set(sessionId, result);
+      if (hasBinding) store.byBinding.set(binding, result);
+      else setBoundedMap(store.byId, sessionId, result, ENTRY_FACE_ID_LIMIT);
       return result;
     }
 
-    /** 订阅指定子槽位与 locale revision，返回当前可渲染的胜出条目列表。 */
+    /** 统一订阅宿主 locale revision（ModelNavigator 顶层只订阅一次）。 */
+    function useLocaleRevision(bridge) {
+      var subscribeLocale = React.useCallback(
+        function (onChange) {
+          if (bridge === null || bridge === undefined || typeof bridge.subscribeLocale !== "function") return NOOP;
+          try {
+            var off = bridge.subscribeLocale(onChange);
+            return typeof off === "function" ? off : NOOP;
+          } catch (error) {
+            return NOOP;
+          }
+        },
+        [bridge]
+      );
+      var readLocaleRevision = React.useCallback(
+        function () {
+          if (bridge === null || bridge === undefined || typeof bridge.getLocaleRevision !== "function") return 0;
+          try {
+            var rev = bridge.getLocaleRevision();
+            return typeof rev === "number" && isFinite(rev) ? rev : 0;
+          } catch (error) {
+            return 0;
+          }
+        },
+        [bridge]
+      );
+      return React.useSyncExternalStore(subscribeLocale, readLocaleRevision, readLocaleRevision);
+    }
+
+    /** 订阅指定子槽位，返回当前可渲染的胜出条目列表。 */
     function useSlotEntries(bridge, slotKey, onError) {
       var slots = bridge === null || bridge === undefined ? null : bridge.slots;
       var usable = slots !== null && slots !== undefined && typeof slots.entriesOfSlot === "function";
@@ -842,7 +980,7 @@
           if (typeof slots.getVersion !== "function") return tickRef.current;
           try {
             var version = slots.getVersion(slotKey);
-            return typeof version === "number" ? version : tickRef.current;
+            return typeof version === "number" && isFinite(version) ? version : tickRef.current;
           } catch (error) {
             return tickRef.current;
           }
@@ -850,22 +988,6 @@
         [slots, usable, slotKey]
       );
       var version = React.useSyncExternalStore(subscribeSlot, readSlotVersion, readSlotVersion);
-
-      var subscribeLocale = React.useCallback(
-        function (onChange) {
-          if (bridge === null || bridge === undefined || typeof bridge.subscribeLocale !== "function") return NOOP;
-          return bridge.subscribeLocale(onChange);
-        },
-        [bridge]
-      );
-      var readLocaleRevision = React.useCallback(
-        function () {
-          if (bridge === null || bridge === undefined || typeof bridge.getLocaleRevision !== "function") return 0;
-          return bridge.getLocaleRevision();
-        },
-        [bridge]
-      );
-      var localeRevision = React.useSyncExternalStore(subscribeLocale, readLocaleRevision, readLocaleRevision);
 
       var entries = React.useMemo(
         function () {
@@ -886,13 +1008,7 @@
         },
         [slots, usable, slotKey, version]
       );
-      return { api: usable, entries: entries, version: version, localeRevision: localeRevision };
-    }
-
-    function copyOwnProps(target, source) {
-      if (source === null || source === undefined || typeof source !== "object") return;
-      var keys = Object.keys(source);
-      for (var i = 0; i < keys.length; i += 1) target[keys[i]] = source[keys[i]];
+      return { api: usable, entries: entries, version: version };
     }
 
     function labelEntryId(entry) {
@@ -1023,9 +1139,13 @@
       var readDraft = React.useCallback(function () { return draftStore.getVersion(); }, [draftStore]);
       var draftVersion = React.useSyncExternalStore(subscribeDraft, readDraft, readDraft);
 
+      var localeRevision = useLocaleRevision(props.labels);
       var labelSlot = useSlotEntries(props.labels, LABEL_SLOT, recordLabelError);
       var optionsSlot = useSlotEntries(props.labels, OPTIONS_SLOT, recordOptionError);
       var paneSlot = useSlotEntries(props.labels, PANE_SLOT, recordPaneError);
+      var sessionScope = sessionScopeKeyOf(props.labels, sessionId);
+      var sessionBinding = sessionScope.binding;
+      var sessionScopeKey = sessionScope.scopeKey;
       var labelEntry = labelSlot.entries.length > 0 ? labelSlot.entries[0] : null;
       DIAG.label.api = labelSlot.api;
       DIAG.label.entry = labelEntry === null ? null : labelEntryId(labelEntry);
@@ -1701,8 +1821,8 @@
       }
 
       /** 子槽位统一 props 合并：standardProps → t(按 entry.locale + revision) → entry.inject → ownerProps。 */
-      function buildChildSlotProps(entry, ownerProps, localeRevision, onError) {
-        var face = entryFaceOf(entry, sessionId, onError);
+      function buildChildSlotProps(entry, ownerProps, onError) {
+        var face = entryFaceOf(entry, sessionId, sessionBinding, onError);
         if (!face.ok) return { ok: false, props: null };
         var merged = {};
         copyOwnProps(merged, standardProps);
@@ -1721,10 +1841,7 @@
         var content = fallbackNode;
         if (labelEntry !== null) {
           var model = {};
-          if (raw !== undefined && raw !== null) {
-            var rawKeys = Object.keys(raw);
-            for (var rk = 0; rk < rawKeys.length; rk += 1) model[rawKeys[rk]] = raw[rawKeys[rk]];
-          }
+          copyOwnProps(model, raw);
           model.id = display.ref.modelId;
           // 官方契约传宿主原始 model（name 即宿主名），标签插件按它判断；宿主只给 modelName 等字段时补上显示名
           if (typeof model.name !== "string" || model.name.length === 0) model.name = display.originalName;
@@ -1737,11 +1854,10 @@
               selected: selected,
               sessionId: sessionId
             },
-            labelSlot.localeRevision,
             recordLabelError
           );
           if (!built.ok) {
-            DIAG.label.fallbacks += 1;
+            recordLabelFallback();
             content = fallbackNode;
           } else {
             DIAG.label.renders += 1;
@@ -1753,10 +1869,10 @@
             content = SlotEntryBoundary === null ? anchored : h(
               SlotEntryBoundary,
               {
-                key: "label-" + String(entryIdentityKey(labelEntry)) + "-" + String(labelSlot.version) + "-" + String(sessionId),
+                key: "label-" + String(entryIdentityKey(labelEntry)) + "-" + sessionScopeKey,
                 fallback: fallbackNode,
                 onError: recordLabelError,
-                onFallback: function () { DIAG.label.fallbacks += 1; }
+                onFallback: recordLabelFallback
               },
               anchored
             );
@@ -1789,7 +1905,7 @@
           var entry = item.entry;
           var idKey = entryIdentityKey(entry);
           var errorNode = h("div", { "data-plugin": "", "data-slot-error": OPTIONS_SLOT });
-          var built = buildChildSlotProps(entry, optionOwner, optionsSlot.localeRevision, recordOptionError);
+          var built = buildChildSlotProps(entry, optionOwner, recordOptionError);
           var inner;
           if (!built.ok) {
             inner = errorNode;
@@ -1799,7 +1915,7 @@
             inner = SlotEntryBoundary === null ? node : h(
               SlotEntryBoundary,
               {
-                key: "option-" + String(idKey) + "-" + String(optionsSlot.version) + "-" + String(sessionId),
+                key: "option-" + String(idKey) + "-" + sessionScopeKey,
                 fallback: errorNode,
                 onError: recordOptionError
               },
@@ -1827,7 +1943,6 @@
             dismiss: dismiss,
             reportFailure: reportMenuFailure
           },
-          paneSlot.localeRevision,
           recordPaneError
         );
         var content;
@@ -1839,7 +1954,7 @@
           content = SlotEntryBoundary === null ? node : h(
             SlotEntryBoundary,
             {
-              key: "pane-" + String(idKey) + "-" + String(paneSlot.version) + "-" + String(sessionId),
+              key: "pane-" + String(idKey) + "-" + sessionScopeKey,
               fallback: errorNode,
               onError: recordPaneError
             },
@@ -2836,12 +2951,7 @@
 
     function collectStandardProps(props) {
       var out = {};
-      if (props === null || props === undefined) return out;
-      var keys = Object.keys(props);
-      for (var i = 0; i < keys.length; i += 1) {
-        var key = keys[i];
-        if (!Object.prototype.hasOwnProperty.call(OWN_ENTRY_PROPS, key)) out[key] = props[key];
-      }
+      copyOwnProps(out, props, OWN_ENTRY_PROPS);
       return out;
     }
 
@@ -3273,6 +3383,16 @@
         var labelBinds = new Map();
         var labels = {
           slots: ctx.slots,
+          bindingOf: function (sessionId) {
+            try {
+              if (typeof ctx.sessions.binding !== "function") return null;
+              var owner = ctx.sessions.binding(sessionId);
+              return owner !== null && owner !== undefined && (typeof owner === "object" || typeof owner === "function")
+                ? owner : null;
+            } catch (error) {
+              return null;
+            }
+          },
           subscribeLocale: function (onChange) {
             try {
               var locale = ctx.locale;
@@ -3290,7 +3410,7 @@
               var locale = ctx.locale;
               if (locale !== null && locale !== undefined && typeof locale.getSnapshot === "function") {
                 var snap = locale.getSnapshot();
-                if (snap !== null && snap !== undefined && typeof snap.revision === "number") return snap.revision;
+                if (snap !== null && snap !== undefined && typeof snap.revision === "number" && isFinite(snap.revision)) return snap.revision;
               }
             } catch (error) {
               /* 忽略 */
@@ -3299,7 +3419,7 @@
           },
           bind: function (ns, revision) {
             if (typeof ns !== "string" || ns.length === 0) return IDENTITY_T;
-            var rev = typeof revision === "number" ? revision : 0;
+            var rev = typeof revision === "number" && isFinite(revision) ? revision : 0;
             var cached = labelBinds.get(ns);
             if (cached !== undefined && cached.revision === rev) return cached.t;
             try {

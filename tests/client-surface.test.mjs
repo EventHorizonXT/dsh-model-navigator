@@ -86,8 +86,12 @@ function makeHarness(overrides = {}) {
       cell.value = { fn, deps: Array.isArray(deps) ? deps.slice() : deps };
       return fn;
     },
-    useMemo(fn) {
-      return fn();
+    useMemo(fn, deps) {
+      const cell = slot(undefined);
+      if (cell.value !== undefined && sameDeps(cell.value.deps, deps)) return cell.value.result;
+      const result = fn();
+      cell.value = { result, deps: Array.isArray(deps) ? deps.slice() : deps };
+      return result;
     },
     useEffect(fn, deps) {
       // 模拟真实 React：渲染期只排队，提交（含 onCommit 回填 ref）后再执行副作用与清理，
@@ -127,15 +131,33 @@ function makeHarness(overrides = {}) {
           fn() {
             if (typeof prevCleanup === "function") prevCleanup();
             currentCell.subscribe = subscribe;
-            const off = subscribe(() => {});
+            const off = subscribe(() => {
+              if (typeof currentCell.getSnapshot === "function") {
+                const next = currentCell.getSnapshot();
+                if (Object.is(currentCell.value, next)) {
+                  harness.storeBailouts += 1;
+                } else {
+                  harness.storeUpdates += 1;
+                }
+              }
+            });
             currentCell.unsubscribe = typeof off === "function" ? off : undefined;
           },
         });
       }
-      // 真实 React 每次渲染都会重读 getSnapshot（订阅回调负责触发重渲染）。
-      // 早期只在第一次渲染时读，于是「写入偏好 → 重新渲染」在离线测试里看不到效果，
-      // 家族折叠、开关这类「写偏好后界面立刻变化」的行为就测不出来。
-      cell.value = typeof getSnapshot === "function" ? getSnapshot() : undefined;
+      // 真实 React 每次渲染都会重读 getSnapshot，且要求连续两次读取严格 Object.is 稳定，
+      // 否则在 React 19 中会触发 Maximum update depth exceeded。
+      if (typeof getSnapshot === "function") {
+        const snap1 = getSnapshot();
+        const snap2 = getSnapshot();
+        if (!Object.is(snap1, snap2)) {
+          throw new Error("useSyncExternalStore getSnapshot must return a cached/stable reference");
+        }
+        cell.value = snap1;
+        cell.getSnapshot = getSnapshot;
+      } else {
+        cell.value = undefined;
+      }
       return cell.value;
     },
   };
@@ -154,10 +176,18 @@ function makeHarness(overrides = {}) {
   React.Component = Component;
   const classInstances = new Map();
 
+  function childKey(base, child, index) {
+    if (child !== null && child !== undefined && typeof child === "object" && !Array.isArray(child)
+      && child.props !== undefined && child.props !== null && child.props.key !== undefined) {
+      return base + "/$" + String(child.props.key);
+    }
+    return base + "/" + index;
+  }
+
   function renderNode(node, key) {
     const base = key === undefined ? "root" : key;
     if (node === null || node === undefined || node === false || node === true) return null;
-    if (Array.isArray(node)) return node.map((child, index) => renderNode(child, base + "/" + index));
+    if (Array.isArray(node)) return node.map((child, index) => renderNode(child, childKey(base, child, index)));
     if (typeof node !== "object") return node;
     const { type, props } = node;
     if (typeof type === "function" && type.prototype !== undefined && type.prototype.isReactComponent) {
@@ -182,7 +212,8 @@ function makeHarness(overrides = {}) {
     }
     if (typeof type === "function") {
       const outer = cursor.element;
-      const instanceKey = base + "/" + (type.name === undefined || type.name === "" ? "anonymous" : type.name);
+      const instanceKey = base + "/" + (type.name === undefined || type.name === "" ? "anonymous" : type.name)
+        + (props.key === undefined ? "" : "$" + String(props.key));
       cursor.element = node;
       let element;
       try {
@@ -192,11 +223,18 @@ function makeHarness(overrides = {}) {
       }
       return renderNode(element, instanceKey);
     }
-    const children = props.children === undefined ? [] : props.children.map((child, index) => renderNode(child, base + "/" + index));
+    const children = props.children === undefined ? [] : props.children.map((child, index) => renderNode(child, childKey(base, child, index)));
     return { type, props, children };
   }
 
-  const harness = { React, render: null, document: createFakeDocument(), onCommit: overrides.onCommit || null };
+  const harness = {
+    React,
+    render: null,
+    document: createFakeDocument(),
+    onCommit: overrides.onCommit || null,
+    storeBailouts: 0,
+    storeUpdates: 0,
+  };
 
   function flushEffects(tree) {
     const batch = pendingEffects.splice(0, pendingEffects.length);
@@ -677,7 +715,10 @@ function fakeCtx(options = {}) {
         return () => {};
       },
     },
-    sessions: { subagentAddress: () => undefined },
+    sessions: {
+      subagentAddress: () => undefined,
+      ...(options.sessionBinding !== undefined ? { binding: options.sessionBinding } : {}),
+    },
     "remote.session": {},
     "remote.models": {},
     "remote.subagents": {},
@@ -1890,7 +1931,7 @@ test("successful recovery stops automatic retries with retained stale props", ()
 test("catalog failure waits for an explicit retry rather than retrying on every render", () => {
   let loads = 0;
   const f = navigatorFixture({
-    directory: { subscribe: () => () => {}, getSnapshot: () => ({ ...SNAPSHOT, status: "error", error: "offline" }) },
+    directory: staticDirectory({ ...SNAPSHOT, status: "error", error: "offline" }),
     load: () => { loads++; }
   });
   f.draw();
@@ -2434,7 +2475,7 @@ test("old effort buttons cannot submit a removed reasoning level", () => {
 });
 
 test("loading an empty catalog does not announce that the current model disappeared", () => {
-  const f = navigatorFixture({ directory: { subscribe: () => () => {}, getSnapshot: () => ({ ...SNAPSHOT, status: "loading", groups: [] }) } });
+  const f = navigatorFixture({ directory: staticDirectory({ ...SNAPSHOT, status: "loading", groups: [] }) });
   const tree = f.open();
   assert.equal(findElement(tree, n => n.props.className === "dsmn_status" && textOf(n).includes("currentOutside")), null);
   assert.match(textOf(tree), /loading/);
@@ -4760,7 +4801,7 @@ test("0.5.0：根层方向键可遍历插件 options 菜单项，locale revision
 
   // locale revision 变化后子条目收到新函数引用的 t 并渲染带参数的新文案
   assert.ok(textOf(tree).includes("zh:agent-team:team.greet:DSH"));
-  assert.ok(localeListeners.length >= 1, "必须已向宿主 locale.subscribe 注册订阅者");
+  assert.equal(localeListeners.length, 1, "ModelNavigator 顶层只应向宿主 locale.subscribe 注册一份订阅");
   lang = "en";
   localeRev = 1;
   for (const fn of localeListeners.slice()) fn();
@@ -5079,4 +5120,504 @@ test("0.5.0：label 崩溃回退不落入崩溃插件的 data-plugin 作用域�
   assert.equal(findElement(injectCrashLabel, (n) => n.props["data-plugin"] === "@crashed/inject-label"), null);
   assert.equal(injectCrashFixture.window.__DSMN_DIAG__.label.errors, 1);
   assert.ok(injectCrashFixture.window.__DSMN_DIAG__.label.fallbacks >= 1);
+});
+
+test("0.5.0：bindObservableHook / bindKeyedObservableHook 支持 React 19 稳定快照、selector bailout、跨 key 隔离缓存与 NaN/-0 语义", () => {
+  const harness = makeHarness();
+  const counterListeners = [];
+  const counterSource = {
+    value: { count: 7, tag: "a", num: NaN },
+    subscribe(fn) {
+      counterListeners.push(fn);
+      return () => {
+        const at = counterListeners.indexOf(fn);
+        if (at >= 0) counterListeners.splice(at, 1);
+      };
+    },
+    getSnapshot() { return this.value; },
+  };
+  let k1SubCount = 0;
+  let k1UnsubCount = 0;
+  const k1Source = {
+    value: { id: "k1", count: 1 },
+    subscribe() {
+      k1SubCount += 1;
+      return () => { k1UnsubCount += 1; };
+    },
+    getSnapshot() { return this.value; },
+  };
+  const k2Source = {
+    value: { id: "k2", count: 1 },
+    subscribe() { return () => {}; },
+    getSnapshot() { return this.value; },
+  };
+  const resolver = (key) => {
+    if (key === "k1") return k1Source;
+    if (key === "k2") return k2Source;
+    if (key === "boom") throw new Error("resolver boom");
+    return undefined;
+  };
+
+  let activeKey = "k1";
+  const observed = [];
+  // 严格访问 a.id / b.id：一旦跨 source 或对着 undefined 误调 equal 就会直接抛 TypeError
+  const strictKeyedEqual = (a, b) => a.id === b.id && a.count === b.count;
+  const countEqual = (a, b) => a.count === b.count;
+  const countSelector = (s) => ({ count: s.count });
+  const numSelector = (s) => s.num;
+
+  const Consumer = (p) => {
+    // 1) 无 equal 的对象字面量 selector：makeHarness 会连续调用 getSnapshot 两次并校验 Object.is 稳定性
+    const inlineObj = p.useCounter((s) => ({ count: s.count }));
+    // 2) 带 custom equal 的 selector：验证无关字段变更走 selector bailout
+    const bailedSlice = p.useCounter(countSelector, countEqual);
+    // 3) 无 equal 的 NaN / -0 边界校验
+    const numVal = p.useCounter(numSelector);
+    // 4) keyed hook 动态切换 key（k1 -> k2 -> missing -> boom -> k1）搭配严格 equal
+    const keyedVal = p.useItem(activeKey, (s) => s, strictKeyedEqual);
+    observed.push({ inlineObj, bailedSlice, numVal, keyedVal });
+    return harness.React.createElement("button", { type: "button", role: "menuitem" }, String(inlineObj.count));
+  };
+
+  const f = navigatorFixture({}, harness, {
+    optionEntries: [{
+      component: Consumer,
+      options: { id: "selector-semantics", order: 1 },
+      inject: () => ({
+        hooks: { counter: counterSource },
+        keyedHooks: { item: resolver },
+      }),
+    }],
+  });
+
+  // 首次渲染：对象字面量 selector 通过双读 Object.is 校验不抛错
+  assert.doesNotThrow(() => f.open());
+  assert.equal(observed[0].inlineObj.count, 7);
+  assert.equal(observed[0].bailedSlice.count, 7);
+  assert.ok(Number.isNaN(observed[0].numVal));
+  assert.equal(observed[0].keyedVal.id, "k1");
+  assert.equal(k1SubCount, 1);
+  assert.equal(k1UnsubCount, 0);
+
+  // 无关重渲染（key 仍是 k1）：不重复退订/重订 k1Source
+  f.draw();
+  assert.equal(k1SubCount, 1, "无关重渲染不得重复订阅同一 keyed source");
+  assert.equal(k1UnsubCount, 0, "无关重渲染不得退订同一 keyed source");
+
+  // 仅改动无关字段 tag（count 仍为 7，num 仍为 NaN）：通知订阅者后，bailedSlice 与 numVal 触发 bailout
+  const bailoutsBefore = harness.storeBailouts;
+  const updatesBefore = harness.storeUpdates;
+  counterSource.value = { count: 7, tag: "b", num: NaN };
+  for (const fn of counterListeners.slice()) fn();
+  // counterListeners 有 3 个订阅（inlineObj 更新、bailedSlice bailout、numVal NaN===NaN bailout）
+  assert.equal(harness.storeBailouts - bailoutsBefore, 2, "custom equal 命中与 Object.is(NaN, NaN) 均必须走 selector bailout");
+  assert.equal(harness.storeUpdates - updatesBefore, 1, "仅无 equal 的对象字面量 selector 触发更新");
+  f.draw();
+  assert.equal(observed.at(-1).bailedSlice, observed[0].bailedSlice, "重渲染后 custom equal 仍复用已提交引用");
+
+  // -0 -> +0：Object.is(-0, +0) === false，必须识别为变更
+  counterSource.value = { count: 7, tag: "b", num: -0 };
+  f.draw();
+  assert.ok(Object.is(observed.at(-1).numVal, -0));
+  const negZeroUpdatesBefore = harness.storeUpdates;
+  counterSource.value = { count: 7, tag: "b", num: +0 };
+  for (const fn of counterListeners.slice()) fn();
+  assert.ok(harness.storeUpdates > negZeroUpdatesBefore, "-0 到 +0 必须被 Object.is 识别为变更");
+  f.draw();
+  assert.ok(Object.is(observed.at(-1).numVal, +0));
+
+  // 修改 count：bailedSlice 必须更新并产生新引用
+  counterSource.value = { count: 8, tag: "b", num: +0 };
+  f.draw();
+  assert.equal(observed.at(-1).bailedSlice.count, 8);
+  assert.notEqual(observed.at(-1).bailedSlice, observed[0].bailedSlice);
+
+  // keyed hook 动态切换 key：k1 -> k2（count 相同但 source 不同，丢弃 k1 缓存不返回陈旧 k1）
+  activeKey = "k2";
+  assert.doesNotThrow(() => f.draw());
+  assert.equal(observed.at(-1).keyedVal.id, "k2", "切换 key 后必须立刻读取新 source，不得陈旧命中 k1");
+
+  // keyed hook 切到缺失 key（落入 ABSENT_OBSERVABLE）：不得拿旧对象与 undefined 调用 strictKeyedEqual 抛 TypeError
+  activeKey = "missing";
+  assert.doesNotThrow(() => f.draw());
+  assert.equal(observed.at(-1).keyedVal, undefined);
+
+  // keyed hook 切到抛错 key：同样安全返回 undefined
+  activeKey = "boom";
+  assert.doesNotThrow(() => f.draw());
+  assert.equal(observed.at(-1).keyedVal, undefined);
+
+  // keyed hook 切回有效 k1：不得拿旧 undefined 与新对象调用 strictKeyedEqual 抛 TypeError
+  activeKey = "k1";
+  assert.doesNotThrow(() => f.draw());
+  assert.equal(observed.at(-1).keyedVal.id, "k1");
+});
+
+test("0.5.0：无关兄弟插件增删不卸载健康插件或重演已崩溃兄弟，且异常 version/revision(NaN) 安全降级", () => {
+  const harness = makeHarness();
+  let optionMounts = 0;
+  let paneMounts = 0;
+  let badOptionRenders = 0;
+
+  const StatefulOption = (p) => {
+    const [count, setCount] = harness.React.useState(0);
+    harness.React.useEffect(() => { optionMounts += 1; }, []);
+    return harness.React.createElement("div", null,
+      harness.React.createElement("button", {
+        type: "button",
+        role: "menuitem",
+        "data-inc-opt": "1",
+        onClick: () => setCount((c) => c + 1),
+      }, "opt-count:" + count),
+      harness.React.createElement("button", {
+        type: "button",
+        role: "menuitem",
+        "data-open-stateful-pane": "1",
+        onClick: () => p.openPane({ key: "stateful", title: "Stateful Pane" }),
+      }, "Open Stateful"),
+    );
+  };
+  const BadOption = () => {
+    badOptionRenders += 1;
+    throw new Error("sibling crash once");
+  };
+  const EarlySibling = () => harness.React.createElement("button", { type: "button", role: "menuitem" }, "Early");
+  const StatefulPane = () => {
+    const [flag, setFlag] = harness.React.useState(false);
+    harness.React.useEffect(() => { paneMounts += 1; }, []);
+    return harness.React.createElement("button", {
+      type: "button",
+      "data-toggle-pane-flag": "1",
+      onClick: () => setFlag(true),
+    }, "pane-flag:" + String(flag));
+  };
+
+  const statefulOptionEntry = { component: StatefulOption, options: { id: "stateful", order: 10 }, module: "@local/stateful" };
+  const badOptionEntry = { component: BadOption, options: { id: "bad", order: 20 }, module: "@local/bad" };
+  const earlyOptionEntry = { component: EarlySibling, options: { id: "early", order: 1 }, module: "@local/early" };
+  const statefulPaneEntry = { component: StatefulPane, options: { key: "stateful" }, module: "@local/stateful" };
+  const siblingPaneEntry = { component: () => harness.React.createElement("div", null, "other"), options: { key: "other" }, module: "@local/other" };
+
+  const ctxOptions = {
+    optionEntries: [statefulOptionEntry, badOptionEntry],
+    optionVersion: 0,
+    paneEntries: [statefulPaneEntry],
+    paneVersion: 0,
+  };
+  const f = navigatorFixture({}, harness, ctxOptions);
+
+  // 1) 初次打开：将 StatefulOption 内部状态改到 2，并确认 BadOption 只报错 1 次
+  let tree = f.open();
+  findElement(tree, (n) => n.props["data-inc-opt"] === "1").props.onClick();
+  tree = f.draw();
+  findElement(tree, (n) => n.props["data-inc-opt"] === "1").props.onClick();
+  tree = f.draw();
+  assert.ok(textOf(tree).includes("opt-count:2"));
+  assert.equal(optionMounts, 1);
+  assert.equal(badOptionRenders, 1);
+  assert.equal(f.window.__DSMN_DIAG__.childSlots.options.errors, 1);
+
+  // 2) 在前面插入兄弟条目并递增 optionVersion：健康插件不卸载、内部状态保持 2，已崩溃兄弟不重复抛错
+  ctxOptions.optionEntries.unshift(earlyOptionEntry);
+  ctxOptions.optionVersion = 1;
+  for (const fn of (f.slotSubscribers.get("conversation.input.model.options") || []).slice()) fn();
+  tree = f.draw();
+  assert.ok(textOf(tree).includes("Early"));
+  assert.ok(textOf(tree).includes("opt-count:2"), "无关兄弟注册导致 optionVersion 递增时健康 options 插件不得重置状态");
+  assert.equal(optionMounts, 1, "健康 options 插件不得重新挂载");
+  assert.equal(badOptionRenders, 1, "已崩溃兄弟不得在 optionVersion 变化时重演崩溃");
+  assert.equal(f.window.__DSMN_DIAG__.childSlots.options.errors, 1);
+
+  // 3) 移除兄弟条目并再次递增 optionVersion：状态与崩溃计数依然稳定
+  ctxOptions.optionEntries.shift();
+  ctxOptions.optionVersion = 2;
+  for (const fn of (f.slotSubscribers.get("conversation.input.model.options") || []).slice()) fn();
+  tree = f.draw();
+  assert.ok(textOf(tree).includes("opt-count:2"));
+  assert.equal(optionMounts, 1);
+  assert.equal(f.window.__DSMN_DIAG__.childSlots.options.errors, 1);
+
+  // 4) 进入 detail 页并修改 StatefulPane 内部状态，再增删无关 pane 兄弟：detail 页状态与挂载保持不变
+  findElement(tree, (n) => n.props["data-open-stateful-pane"] === "1").props.onClick();
+  tree = f.draw();
+  assert.equal(paneOf(tree), "detail");
+  findElement(tree, (n) => n.props["data-toggle-pane-flag"] === "1").props.onClick();
+  tree = f.draw();
+  assert.ok(textOf(tree).includes("pane-flag:true"));
+  assert.equal(paneMounts, 1);
+
+  ctxOptions.paneEntries.push(siblingPaneEntry);
+  ctxOptions.paneVersion = 1;
+  for (const fn of (f.slotSubscribers.get("conversation.input.model.pane") || []).slice()) fn();
+  tree = f.draw();
+  assert.ok(textOf(tree).includes("pane-flag:true"), "无关 pane 兄弟增删不得重置当前 detail 页状态");
+  assert.equal(paneMounts, 1, "当前 detail 页不得重新挂载");
+
+  // 5) 异常 NaN revision / NaN version / 抛错 subscribeLocale 安全降级（仍满足 Object.is 稳定性）
+  const badMetaHarness = makeHarness();
+  const fBadMeta = navigatorFixture({}, badMetaHarness, {
+    optionEntries: [{ component: EarlySibling, options: { id: "e" } }],
+    optionVersion: NaN,
+    localeSubscribe: () => { throw new Error("locale sub boom"); },
+    localeSnapshot: () => ({ revision: NaN }),
+  });
+  assert.doesNotThrow(() => fBadMeta.open());
+});
+
+test("0.5.0：同 sessionId 更换新 binding 时刷新 entry.inject 与错误边界；无 binding 时 byId 缓存按上限淘汰", () => {
+  // 1) 同 sessionId 更换新 binding 对象：重新调用 entry.inject 且重置崩溃错误边界
+  const harness = makeHarness();
+  let currentBinding = { gen: 1 };
+  let shouldFailInject = true;
+  let shouldCrashRender = false;
+  let injectCount = 0;
+
+  const DynamicOption = (p) => {
+    if (shouldCrashRender) throw new Error("binding-2 render crash");
+    return harness.React.createElement("button", { type: "button", role: "menuitem", "data-gen": String(p.gen) }, "gen-" + p.gen);
+  };
+  const optEntry = {
+    component: DynamicOption,
+    options: { id: "rebind-opt", order: 1 },
+    inject: (sid) => {
+      injectCount += 1;
+      if (shouldFailInject) throw new Error("binding-1 inject fail");
+      return { gen: currentBinding.gen, sid };
+    },
+  };
+  const fBind = navigatorFixture({}, harness, {
+    optionEntries: [optEntry],
+    sessionBinding: () => currentBinding,
+  });
+
+  // binding 1：inject 失败，渲染错误占位
+  let tree = fBind.open();
+  assert.equal(injectCount, 1);
+  assert.ok(findElement(tree, (n) => n.props["data-slot-error"] === "conversation.input.model.options"));
+
+  // 同一 binding 重渲染：命中 WeakMap 缓存，不重复调 inject
+  fBind.draw();
+  assert.equal(injectCount, 1);
+
+  // 同一 sessionId 换新 binding 2（inject 成功，但组件渲染崩溃）
+  currentBinding = { gen: 2 };
+  shouldFailInject = false;
+  shouldCrashRender = true;
+  tree = fBind.draw();
+  assert.equal(injectCount, 2, "同 sessionId 更换新 binding 必须重新调用 entry.inject");
+  assert.ok(findElement(tree, (n) => n.props["data-slot-error"] === "conversation.input.model.options"));
+
+  // 同一 sessionId 换新 binding 3（inject 与渲染均恢复健康）：错误边界随 sessionScopeKey 重置并恢复正常渲染
+  currentBinding = { gen: 3 };
+  shouldCrashRender = false;
+  tree = fBind.draw();
+  assert.equal(injectCount, 3, "再次更换 binding 必须重新调用 entry.inject");
+  assert.equal(findElement(tree, (n) => n.props["data-slot-error"] === "conversation.input.model.options"), null, "新 binding 必须重置旧崩溃边界");
+  assert.ok(findElement(tree, (n) => n.props["data-gen"] === "3"), "新 binding 下健康组件必须正常渲染");
+
+  // 2) 无 binding 时 byId 按 32 条上限 FIFO 淘汰，防止无界内存泄漏
+  const noBindHarness = makeHarness();
+  const seenSessions = [];
+  const capEntry = {
+    component: (p) => noBindHarness.React.createElement("button", { type: "button", role: "menuitem" }, p.sid),
+    options: { id: "cap-opt", order: 1 },
+    inject: (sid) => {
+      seenSessions.push(sid);
+      return { sid };
+    },
+  };
+  const fCap = navigatorFixture({}, noBindHarness, { optionEntries: [capEntry] });
+  fCap.open(); // session-regression (#1)
+  for (let i = 0; i < 34; i += 1) {
+    fCap.props.sessionId = "cap-s-" + i;
+    fCap.draw();
+    fCap.open();
+  }
+  const totalAfterFill = seenSessions.length;
+  assert.equal(totalAfterFill, 35);
+
+  // 最近访问的 cap-s-33 仍在 32 条上限缓存中 -> 不重复调用 inject
+  fCap.props.sessionId = "cap-s-33";
+  fCap.draw();
+  fCap.open();
+  assert.equal(seenSessions.length, totalAfterFill, "上限内最近会话应命中 byId 缓存");
+
+  // 最早的 session-regression 已被 32 条 FIFO 上限淘汰 -> 重新调用 inject
+  fCap.props.sessionId = "session-regression";
+  fCap.draw();
+  fCap.open();
+  assert.equal(seenSessions.length, totalAfterFill + 1, "超过 32 条上限的最旧会话必须已被淘汰并重新 inject");
+});
+
+test("0.5.0：子槽位 props 复制过滤 __proto__/constructor/prototype 危险键，并安全隔离 throwing getter", () => {
+  const harness = makeHarness();
+  const seenOptionProps = [];
+  const seenLabelProps = [];
+  const SafeOpt = (p) => {
+    seenOptionProps.push(p);
+    return harness.React.createElement("button", { type: "button", role: "menuitem" }, p.safeProp);
+  };
+  const SafeLabel = (p) => {
+    seenLabelProps.push(p);
+    return harness.React.createElement("span", { className: "safe-lbl" }, p.model.name);
+  };
+  const GetterCrashOpt = () => harness.React.createElement("button", { type: "button" }, "never");
+
+  const makeDangerousObj = (extra) => {
+    const obj = { ...extra };
+    Object.defineProperty(obj, "__proto__", {
+      enumerable: true,
+      configurable: true,
+      get() { throw new Error("proto getter must never be read"); },
+    });
+    Object.defineProperty(obj, "constructor", { enumerable: true, value: { polluted: true } });
+    Object.defineProperty(obj, "prototype", { enumerable: true, value: { polluted: true } });
+    return obj;
+  };
+
+  const rawModel = makeDangerousObj({ id: "deepseek-flash", name: "DeepSeek Flash" });
+  const snapWithDangerousRaw = {
+    ...SNAPSHOT,
+    groups: [{ id: "deepseek-account", label: "DeepSeek", models: [rawModel] }],
+  };
+
+  const f = navigatorFixture(
+    {
+      directory: staticDirectory(snapWithDangerousRaw),
+      safeStd: "std-ok",
+    },
+    harness,
+    {
+      labelEntries: [{ component: SafeLabel, module: "@local/lbl" }],
+      optionEntries: [
+        {
+          component: SafeOpt,
+          options: { id: "safe", order: 1 },
+          inject: () => makeDangerousObj({ safeProp: "inject-ok" }),
+        },
+        {
+          component: GetterCrashOpt,
+          options: { id: "bad-getter", order: 2 },
+          inject: () => {
+            const obj = {};
+            Object.defineProperty(obj, "exploding", {
+              enumerable: true,
+              get() { throw new Error("getter boom"); },
+            });
+            return obj;
+          },
+        },
+      ],
+    },
+  );
+  // 在传给 ComposerEntry 的 props 上挂自有数据属性 "__proto__" / "constructor" / "prototype"：
+  // React.createElement 的对象展开会按自有数据属性原样传递它们，若 collectStandardProps 未过滤则直接改写原型链！
+  Object.defineProperty(f.props, "__proto__", {
+    enumerable: true,
+    configurable: true,
+    value: { polluted: true },
+  });
+  Object.defineProperty(f.props, "constructor", { enumerable: true, value: { polluted: true } });
+  Object.defineProperty(f.props, "prototype", { enumerable: true, value: { polluted: true } });
+
+  const tree = f.open();
+  const vmObjectProto = Object.getPrototypeOf(f.window.__DSMN_DIAG__);
+  assert.equal(Object.prototype.polluted, undefined, "不得污染宿主 Object.prototype");
+  assert.equal(vmObjectProto.polluted, undefined, "不得污染 vm Object.prototype");
+  assert.equal(seenOptionProps.length, 1);
+  const optP = seenOptionProps[0];
+  assert.equal(optP.polluted, undefined, "不得因 __proto__ 改写合并 props 的原型链");
+  assert.equal(optP.safeProp, "inject-ok");
+  assert.equal(optP.safeStd, "std-ok");
+  assert.equal(Object.getPrototypeOf(optP), Object.prototype, "React.createElement 拷贝后的 props 应保持正常 Object.prototype");
+  assert.equal(Object.prototype.hasOwnProperty.call(optP, "__proto__"), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(optP, "constructor"), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(optP, "prototype"), false);
+
+  assert.ok(seenLabelProps.length >= 1);
+  const lblModel = seenLabelProps[0].model;
+  assert.equal(lblModel.polluted, undefined);
+  assert.equal(Object.getPrototypeOf(lblModel), vmObjectProto, "复制的 model 对象应保持原始 Object.prototype");
+  assert.equal(Object.prototype.hasOwnProperty.call(lblModel, "__proto__"), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(lblModel, "constructor"), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(lblModel, "prototype"), false);
+
+  // 普通键上的 throwing getter 必须由 entryFaceOf 捕获并隔离为 data-slot-error
+  assert.ok(findElement(tree, (n) => n.props["data-slot-error"] === "conversation.input.model.options"));
+  assert.equal(f.window.__DSMN_DIAG__.childSlots.options.errors, 1);
+  assert.equal(f.window.__DSMN_DIAG__.childSlots.options.lastError, "getter boom");
+});
+
+test("0.5.0：openPane 非法/不存在入参安全无崩溃，含特殊字符的 detailPane.key 可正常恢复焦点", () => {
+  const harness = makeHarness();
+  const specialKey = 'team/"a\'[b]\\c';
+  let capturedOpenPane = null;
+  const f = navigatorFixture({}, harness, {
+    optionEntries: [{
+      component: (p) => {
+        capturedOpenPane = p.openPane;
+        return harness.React.createElement("button", {
+          type: "button",
+          role: "menuitem",
+          "data-model-menu-pane": specialKey,
+          onClick: () => p.openPane({ key: specialKey, title: "Special Pane" }),
+        }, "Special");
+      },
+      options: { id: "special" },
+    }],
+    paneEntries: [{
+      component: () => harness.React.createElement("div", { className: "special-pane" }, "Special Body"),
+      options: { key: specialKey },
+      module: "@local/special",
+    }],
+  });
+
+  const log = [];
+  const specialBtn = {
+    getAttribute(name) { return name === "data-model-menu-pane" ? specialKey : null; },
+    disabled: false,
+    focus() { log.push("special-btn"); },
+  };
+  const triggerNode = { focus() { log.push("trigger"); } };
+  const menuNode = {
+    contains: () => false,
+    focus() { log.push("menu"); },
+    querySelectorAll(sel) {
+      assert.equal(sel, "[data-model-menu-pane]", "焦点恢复不得把 key 拼进 CSS 选择器以免特殊字符抛 SyntaxError");
+      return [specialBtn];
+    },
+  };
+  f.harness.onCommit = (tree) => {
+    const trig = findElement(tree, (n) => n.props.className === "dsmn_trigger");
+    if (trig && trig.props.ref) trig.props.ref.current = triggerNode;
+    const menu = findElement(tree, (n) => n.props.className === "dsmn_menu");
+    if (menu && menu.props.ref) menu.props.ref.current = menuNode;
+  };
+
+  let tree = f.open();
+  assert.equal(typeof capturedOpenPane, "function");
+
+  // 1) openPane 非法入参：静默忽略，停留在 root
+  for (const invalid of [null, undefined, {}, { key: "" }, { key: 123 }]) {
+    assert.doesNotThrow(() => capturedOpenPane(invalid));
+    assert.equal(paneOf(f.draw()), "root");
+  }
+
+  // 2) openPane 指向不存在的 pane key：安全无崩溃，自动退回 root
+  assert.doesNotThrow(() => capturedOpenPane({ key: "non-existent", title: "Ghost" }));
+  f.draw();
+  tree = f.draw();
+  assert.equal(paneOf(tree), "root", "不存在的 pane key 必须安全退回 root");
+
+  // 3) 含 '"[]\ 特殊字符的 detailPane.key 正常进入并按 Escape 精确恢复焦点到对应按钮
+  log.length = 0;
+  capturedOpenPane({ key: specialKey, title: "Special Pane" });
+  tree = f.draw();
+  assert.equal(paneOf(tree), "detail");
+  assert.equal(f.window.__DSMN_DIAG__.childSlots.pane.activeKey, specialKey);
+  log.length = 0;
+  findElement(tree, (n) => n.props.className === "dsmn_root").props.onKeyDown(keyEvent("Escape", menuNode));
+  tree = f.draw();
+  assert.equal(paneOf(tree), "root");
+  assert.deepEqual(log, ["special-btn"], "含特殊字符的 detailPane.key 必须精确恢复焦点到对应按钮");
 });
