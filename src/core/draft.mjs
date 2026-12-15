@@ -93,7 +93,7 @@ export function resolveDraft(draft, state, catalogOptions = EMPTY_CATALOG_OPTION
 }
 
 /** DeepSeek 官方路由在模型默认档不是 off 时隐藏 off 档位（与宿主 0.3.0-rc.2 一致）。 */
-export const OFF_HIDDEN_PROVIDERS = ["deepseek-account", "deepseek-official"];
+export const OFF_HIDDEN_PROVIDERS = Object.freeze(["deepseek-account", "deepseek-official"]);
 
 /** 指定供应商是否隐藏非默认的 off 思维强度档位。 */
 export function hidesOffEffort(providerId) {
@@ -116,6 +116,7 @@ export function effortChoices(reasoning, providerDefaultLabel, providerId) {
   }
   for (let i = 0; i < efforts.length; i += 1) {
     const effort = efforts[i];
+    if (effort === null || effort === undefined || typeof effort.id !== "string" || effort.id.length === 0) continue;
     if (hideOff && effort.id === "off" && effort.id !== reasoning.defaultEffort) continue;
     out.push({
       key: "effort:" + effort.id,

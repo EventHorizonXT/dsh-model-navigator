@@ -185,7 +185,7 @@ export function familyRows(models, options = NO_OPTIONS) {
 }
 
 /**
- * 把宿主 origin 结构（{groups:[{id,label,models:[{id,name,reasoning}]}]}）转成
+ * 把宿主 origin 结构（{groups:[{id,label,models:[{id,name,reasoning,badge?}]}]}）转成
  * 本插件内部使用的规范化模型列表；这一步不做去重、不改名。
  * @param origin - directory.store.getSnapshot()
  * @param options - { classify, overrides, rules, favorites }

@@ -193,23 +193,20 @@ test("U05：两个供应商各有同名模型时都必须可选，身份互不�
 });
 
 test("0.5.0：buildCatalog 透传只读 model.badge，且不修改冻结的宿主对象", () => {
-  const badge = Object.freeze({ text: Object.freeze({ en: "New", zh: "新" }), tone: "info" });
-  const origin = Object.freeze({
-    groups: Object.freeze([
-      Object.freeze({
+  const badge = { text: { en: "New", zh: "新" }, tone: "info" };
+  const frozenOrigin = deepFreeze({
+    groups: [
+      {
         id: "deepseek-account",
         name: "DeepSeek",
-        models: Object.freeze([
-          Object.freeze({ id: "deepseek-v4", name: "DeepSeek V4", badge }),
-          Object.freeze({ id: "deepseek-chat", name: "DeepSeek Chat" })
-        ])
-      })
-    ])
+        models: [
+          { id: "deepseek-v4", name: "DeepSeek V4", badge },
+          { id: "deepseek-chat", name: "DeepSeek Chat" }
+        ]
+      }
+    ]
   });
-  const catalog = buildCatalog(origin, {
-    classify: ({ ref, originalName }) => ({ familyId: "deepseek", label: "DeepSeek", order: 1, source: "builtin", alias: undefined, originalName, ref }),
-    favorites: []
-  });
+  const catalog = buildCatalog(frozenOrigin, { classify, favorites: [] });
   assert.equal(catalog.modelOf.get(JSON.stringify(["deepseek-account", "deepseek-v4"])).badge, badge);
   assert.equal(catalog.modelOf.get(JSON.stringify(["deepseek-account", "deepseek-chat"])).badge, undefined);
 });

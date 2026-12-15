@@ -138,7 +138,16 @@ test("0.5.0：DeepSeek 路由隐藏非默认 off 档位，defaultEffort 为 off 
   assert.equal(hidesOffEffort("deepseek-account"), true);
   assert.equal(hidesOffEffort("deepseek-official"), true);
   assert.equal(hidesOffEffort("openai"), false);
+  assert.equal(hidesOffEffort(undefined), false);
+  assert.equal(hidesOffEffort(null), false);
+  assert.equal(hidesOffEffort(""), false);
+  assert.equal(hidesOffEffort(123), false);
+  assert.equal(hidesOffEffort({ id: "deepseek-account" }), false);
+  assert.equal(hidesOffEffort("DeepSeek-Account"), false);
+  assert.equal(hidesOffEffort("DEEPSEEK-OFFICIAL"), false);
   assert.ok(OFF_HIDDEN_PROVIDERS.includes("deepseek-account"));
+  assert.ok(OFF_HIDDEN_PROVIDERS.includes("deepseek-official"));
+  assert.equal(Object.isFrozen(OFF_HIDDEN_PROVIDERS), true, "OFF_HIDDEN_PROVIDERS 必须冻结防止意外修改");
 
   const withDefaultHigh = {
     efforts: [{ id: "off", name: "关闭" }, { id: "low", name: "低" }, { id: "high", name: "高" }],
@@ -156,6 +165,23 @@ test("0.5.0：DeepSeek 路由隐藏非默认 off 档位，defaultEffort 为 off 
     effortChoices(withDefaultHigh, "供应商默认", "openai").map((c) => c.effort),
     ["off", "low", "high"]
   );
+  assert.deepEqual(
+    effortChoices(withDefaultHigh, "供应商默认").map((c) => c.effort),
+    ["off", "low", "high"],
+    "省略 providerId 时保留 off（保持 2 参向后兼容）"
+  );
+
+  const withoutDefault = {
+    efforts: [{ id: "off", name: "关闭" }, { id: "low", name: "低" }, { id: "high", name: "高" }]
+  };
+  const dsWithoutDefault = effortChoices(withoutDefault, "供应商默认", "deepseek-account");
+  assert.deepEqual(
+    dsWithoutDefault.map((c) => c.key),
+    [PROVIDER_DEFAULT_KEY, "effort:low", "effort:high"],
+    "无 defaultEffort 时保留供应商默认项并隐藏非默认 off"
+  );
+  assert.deepEqual(dsWithoutDefault.map((c) => c.effort), [undefined, "low", "high"]);
+  assert.equal(preferredEffort(withoutDefault, "off", "deepseek-account"), undefined);
 
   const defaultOff = {
     efforts: [{ id: "off", name: "关闭" }, { id: "high", name: "高" }],
@@ -166,6 +192,7 @@ test("0.5.0：DeepSeek 路由隐藏非默认 off 档位，defaultEffort 为 off 
     ["off", "high"],
     "off 本身是模型默认档时必须保留"
   );
+  assert.equal(preferredEffort(defaultOff, "off", "deepseek-account"), "off");
 
   assert.equal(
     preferredEffort(withDefaultHigh, "off", "deepseek-account"),
@@ -173,4 +200,19 @@ test("0.5.0：DeepSeek 路由隐藏非默认 off 档位，defaultEffort 为 off 
     "已隐藏的 off 不得作为预选档位，应回退默认档"
   );
   assert.equal(preferredEffort(withDefaultHigh, "off", "openai"), "off");
+});
+
+test("0.5.0：effortChoices 安全跳过非法 effort 条目不抛错", () => {
+  const malformed = {
+    efforts: [null, undefined, {}, { id: "" }, { id: 123 }, { id: "off", name: "关闭" }, { id: "high", name: "高" }],
+    defaultEffort: "high"
+  };
+  assert.deepEqual(
+    effortChoices(malformed, "供应商默认", "deepseek-account").map((c) => c.effort),
+    ["high"]
+  );
+  assert.deepEqual(
+    effortChoices(malformed, "供应商默认", "openai").map((c) => c.effort),
+    ["off", "high"]
+  );
 });
