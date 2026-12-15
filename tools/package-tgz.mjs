@@ -42,10 +42,11 @@ const ENTRIES = [
   "docs"
 ];
 
-// 绝不进入包的条目（防止把构建中间物或自身打进去）。
+// 绝不进入包的条目（防止把构建中间物、内部开发设计/计划文档或自身打进去）。
 // lib/client.with-embeds.js 是 --with-embeds 写出的测试探针（会把 __core 挂到 window），
 // 只给离线测试用；解包后跑 `npm run check` 会重新生成它。
-const DENY = [/^dist$/, /^node_modules$/, /^\./, /^package-lock\.json$/, /\.log$/, /^client\.with-embeds\.js$/];
+// docs/superpowers/ 为内部开发设计规格与实现计划文档，不进入公开安装包。
+const DENY = [/^dist$/, /^node_modules$/, /^\./, /^package-lock\.json$/, /\.log$/, /^client\.with-embeds\.js$/, /^superpowers$/];
 
 function copyInto(from, to) {
   const stat = fs.statSync(from);

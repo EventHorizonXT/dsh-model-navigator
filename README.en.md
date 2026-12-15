@@ -69,7 +69,7 @@ You can switch back to the previously active model selector at any time:
 
 - **Slot & Priority**: The plugin mounts into the input bar's model selector slot with higher priority. Turning off replacement, disabling, or uninstalling the plugin cleanly yields the slot back to the previously active selector.
 - **Shared State & Atomic Commits**: The plugin reads from the host's model catalog and session `current` selection state. Model and thinking effort changes are applied via atomic commits to avoid inconsistent intermediate states.
-- **Official Plugin Dependency**: The built-in official model selector plugin must remain enabled, as it provides the underlying shared catalog service and the `/model` slash command.
+- **Official Plugin Dependency**: The built-in official model selector plugin must remain enabled, as it provides the underlying shared catalog service, the `/model` slash command, and model menu child-slot declarations.
 
 ### Known Limitations
 

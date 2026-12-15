@@ -72,11 +72,11 @@ Codex Subscription 对所有根会话注册 priority -10 的模型入口，非�
 
 标签子槽位的处理：导航器不声明 children，而是用 `ctx.slots` 的 SlotCore 读接口（`entriesOfSlot / subscribe / getVersion`）取该槽位的胜出项，再按官方渲染器的 props 顺序渲染：
 
-1. `entry.inject(sessionId)` 的结果，去掉 `hooks / keyedHooks`；
+1. `entry.inject(sessionId)` 的结果，去掉 `hooks / keyedHooks`（0.5.0 已支持，见下节）；
 2. owner props：`provider { id, name }`、宿主原始 `model`、`placement`（`trigger / menu / option`）、`selected`、`sessionId`；
 3. `t = locale.bind(entry.locale)`。
 
-外层仍是官方同形的 `<span data-provider-id data-model-id>`，只靠 CSS 属性选择器定制的标签插件同样生效。宿主专有的 hooks 源无法复刻；依赖它的标签组件会被错误边界接住，退回纯文本模型名，并记入 `window.__DSMN_DIAG__.label`。如果宿主的 `ctx.slots` 不提供这组读接口，`label.api` 为 `false`，界面显示纯文本。
+外层仍是官方同形的 `<span data-provider-id data-model-id>`，只靠 CSS 属性选择器定制的标签插件同样生效。宿主专有的 hooks 源无法复刻（0.5.0 已支持，见下节）；依赖它的标签组件会被错误边界接住，退回纯文本模型名，并记入 `window.__DSMN_DIAG__.label`。如果宿主的 `ctx.slots` 不提供这组读接口，`label.api` 为 `false`，界面显示纯文本。
 
 ## 0.5.0 宿主 0.3.0-rc.2 适配
 
