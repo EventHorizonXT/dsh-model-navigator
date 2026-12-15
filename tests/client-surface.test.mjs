@@ -4768,3 +4768,315 @@ test("0.5.0：根层方向键可遍历插件 options 菜单项，locale revision
   assert.ok(textOf(updated).includes("en:agent-team:team.greet:DSH"), "locale 切换后应渲染新语言及模板参数文案");
   assert.notEqual(seenT[0], seenT[seenT.length - 1], "locale revision 变化后子条目应拿到新函数引用的 t");
 });
+
+test("0.5.0：detail 页 onBlur 契约与返回 root 时缺失/禁用目标按钮的焦点回退", () => {
+  const harness = makeHarness();
+  const ctxOptions = {
+    optionEntries: [{
+      component: (p) => harness.React.createElement("button", {
+        type: "button",
+        role: "menuitem",
+        "data-model-menu-pane": "team",
+        onClick: () => p.openPane({ key: "team", title: "Team" }),
+      }, "Team"),
+      options: { id: "team" },
+    }],
+    paneEntries: [{
+      component: () => harness.React.createElement("div", { className: "pane-body" }, "detail prose"),
+      options: { key: "team" },
+      module: "@deepseek-ai/dsh-client-ui-agent-team",
+    }],
+  };
+  const f = navigatorFixture({}, harness, ctxOptions);
+  const log = [];
+  const insideMenuNode = { insideMenu: true };
+  const insideRootNode = { insideRoot: true };
+  const outsideNode = { outside: true };
+  let paneButtons = [];
+  const rootNode = {
+    contains(target) { return target === insideRootNode; },
+  };
+  const menuNode = {
+    contains(target) { return target === insideMenuNode; },
+    focus() { log.push("menu"); },
+    querySelectorAll(sel) { return sel.includes("data-model-menu-pane") ? paneButtons : []; },
+  };
+  const triggerNode = { focus() { log.push("trigger"); } };
+  f.harness.onCommit = (tree) => {
+    const root = findElement(tree, (n) => n.props.className === "dsmn_root");
+    if (root && root.props.ref) root.props.ref.current = rootNode;
+    const trig = findElement(tree, (n) => n.props.className === "dsmn_trigger");
+    if (trig && trig.props.ref) trig.props.ref.current = triggerNode;
+    const menu = findElement(tree, (n) => n.props.className === "dsmn_menu");
+    if (menu && menu.props.ref) menu.props.ref.current = menuNode;
+  };
+
+  // 进入 detail 页
+  const openDetail = () => {
+    const rootTree = f.open();
+    findElement(rootTree, (n) => n.props["data-model-menu-pane"] === "team").props.onClick();
+    const detailTree = f.draw();
+    assert.equal(paneOf(detailTree), "detail");
+    assert.equal(f.window.__DSMN_DIAG__.childSlots.pane.activeKey, "team");
+    return detailTree;
+  };
+
+  let detailTree = openDetail();
+
+  // 1) detail + onBlur(relatedTarget: null)：不关闭菜单（点击说明文字清焦不误关）
+  findElement(detailTree, (n) => n.props.className === "dsmn_root").props.onBlur({ relatedTarget: null });
+  detailTree = f.draw();
+  assert.equal(paneOf(detailTree), "detail", "detail 页 relatedTarget 为 null 时不得关闭菜单");
+  assert.equal(f.window.__DSMN_DIAG__.childSlots.pane.activeKey, "team");
+
+  // 2) detail + onBlur(relatedTarget 在 popoverRef.current 内)：不关闭菜单
+  findElement(detailTree, (n) => n.props.className === "dsmn_root").props.onBlur({ relatedTarget: insideMenuNode });
+  detailTree = f.draw();
+  assert.equal(paneOf(detailTree), "detail", "relatedTarget 仍在菜单内时不得关闭菜单");
+
+  // 3) detail + onBlur(relatedTarget 在 rootRef.current 内)：不关闭菜单
+  findElement(detailTree, (n) => n.props.className === "dsmn_root").props.onBlur({ relatedTarget: insideRootNode });
+  detailTree = f.draw();
+  assert.equal(paneOf(detailTree), "detail", "relatedTarget 仍在 rootRef 内时不得关闭菜单");
+
+  // 4) detail + onBlur(relatedTarget 在菜单与根之外)：正常关闭并复位 pane.activeKey
+  findElement(detailTree, (n) => n.props.className === "dsmn_root").props.onBlur({ relatedTarget: outsideNode });
+  assert.equal(paneOf(f.draw()), null, "relatedTarget 离开菜单与根容器时必须关闭菜单");
+  assert.equal(f.window.__DSMN_DIAG__.childSlots.pane.activeKey, null, "失焦关闭后 pane.activeKey 必须复位为 null");
+
+  // 5) 从 detail 返回 root 时匹配不到 [data-model-menu-pane="team"]：焦点回退到 triggerRef.current
+  detailTree = openDetail();
+  paneButtons = [{ dataset: { modelMenuPane: "other-pane" }, disabled: false, focus() { log.push("other"); } }];
+  log.length = 0;
+  findElement(detailTree, (n) => n.props.className === "dsmn_root").props.onKeyDown(keyEvent("Escape", menuNode));
+  assert.equal(paneOf(f.draw()), "root");
+  assert.deepEqual(log, ["trigger"], "匹配不到对应 data-model-menu-pane 按钮时应回退聚焦触发器");
+
+  // 6) 从 detail 返回 root 时匹配到按钮但按钮已禁用：焦点回退到 triggerRef.current
+  findElement(f.draw(), (n) => n.props["data-model-menu-pane"] === "team").props.onClick();
+  detailTree = f.draw();
+  paneButtons = [{ dataset: { modelMenuPane: "team" }, disabled: true, focus() { log.push("disabled-team"); } }];
+  log.length = 0;
+  findElement(detailTree, (n) => n.props.className === "dsmn_root").props.onKeyDown(keyEvent("Escape", menuNode));
+  assert.equal(paneOf(f.draw()), "root");
+  assert.deepEqual(log, ["trigger"], "匹配的 data-model-menu-pane 按钮被禁用时应回退聚焦触发器");
+});
+
+test("0.5.0：locked 与提交中 busy 态透传至 options/pane，props 合并优先级与 entry.inject 按 (entry×sessionId) 缓存", () => {
+  // 1) locked: true 与 busy: true（status=selecting / pending）均使 options 与 pane 收到 locked === true
+  const harness = makeHarness();
+  let liveSnapshot = SNAPSHOT;
+  const seenOptionLocked = [];
+  const seenPaneLocked = [];
+  const fLock = navigatorFixture(
+    { directory: { subscribe: () => () => {}, getSnapshot: () => liveSnapshot } },
+    harness,
+    {
+      optionEntries: [{
+        component: (p) => {
+          seenOptionLocked.push(p.locked);
+          return harness.React.createElement("button", {
+            type: "button", role: "menuitem", "data-model-menu-pane": "team",
+            onClick: () => p.openPane({ key: "team", title: "Team" }),
+          }, "Team");
+        },
+        options: { id: "team" },
+      }],
+      paneEntries: [{
+        component: (p) => {
+          seenPaneLocked.push(p.locked);
+          return harness.React.createElement("div", { className: "pane-lock" }, String(p.locked));
+        },
+        options: { key: "team" },
+      }],
+    },
+  );
+
+  // 正常态：options 与 pane 均为 locked === false
+  let tree = fLock.open();
+  assert.equal(seenOptionLocked.at(-1), false);
+  findElement(tree, (n) => n.props["data-model-menu-pane"] === "team").props.onClick();
+  fLock.draw();
+  assert.equal(seenPaneLocked.at(-1), false);
+
+  // props.locked === true：pane 与 options 均收到 locked === true
+  fLock.props.locked = true;
+  fLock.draw();
+  assert.equal(seenPaneLocked.at(-1), true, "props.locked 为 true 时 pane 必须收到 locked === true");
+  findElement(fLock.draw(), (n) => n.props.className === "dsmn_root").props.onKeyDown(keyEvent("Escape", null));
+  fLock.draw();
+  assert.equal(seenOptionLocked.at(-1), true, "props.locked 为 true 时 options 必须收到 locked === true");
+
+  // props.locked === false 但目录处于提交中（status=selecting / pending 非空 -> busy === true）：两者均收到 locked === true
+  fLock.props.locked = false;
+  liveSnapshot = { ...SNAPSHOT, status: "selecting", pending: { provider: "deepseek-account", model: "deepseek-chat" } };
+  fLock.draw();
+  assert.equal(seenOptionLocked.at(-1), true, "提交中 busy 为 true 时 options 必须收到 locked === true");
+  findElement(fLock.draw(), (n) => n.props["data-model-menu-pane"] === "team").props.onClick();
+  fLock.draw();
+  assert.equal(seenPaneLocked.at(-1), true, "提交中 busy 为 true 时 pane 必须收到 locked === true");
+
+  // 提交结束后恢复 locked === false
+  liveSnapshot = SNAPSHOT;
+  fLock.draw();
+  assert.equal(seenPaneLocked.at(-1), false, "提交结束后 pane 必须恢复 locked === false");
+
+  // 2) props 合并优先级（standardProps -> t -> entry.inject -> ownerProps）与 entry.inject 按 (entry × sessionId) 缓存
+  const mergeHarness = makeHarness();
+  const injectCallsByEntry = { plain: [], customT: [] };
+  const capturedPlain = [];
+  const capturedCustomT = [];
+  const injectedT = (key) => "injected-t:" + key;
+  const plainEntry = {
+    component: (p) => {
+      capturedPlain.push(p);
+      return mergeHarness.React.createElement("button", { type: "button", role: "menuitem" }, p.t("hello"));
+    },
+    options: { id: "plain", order: 1 },
+    locale: "opt-ns",
+    inject: (sid) => {
+      injectCallsByEntry.plain.push(sid);
+      return {
+        shadowedByInject: "from-inject",
+        shadowedByOwner: "from-inject",
+        locked: "inject-cannot-override-owner",
+        dismiss: "inject-cannot-override-owner",
+        fromInjectOnly: "inject:" + sid,
+      };
+    },
+  };
+  const customTEntry = {
+    component: (p) => {
+      capturedCustomT.push(p);
+      return mergeHarness.React.createElement("button", { type: "button", role: "menuitem" }, p.t("hello"));
+    },
+    options: { id: "custom-t", order: 2 },
+    locale: "opt-ns",
+    inject: (sid) => {
+      injectCallsByEntry.customT.push(sid);
+      return { t: injectedT };
+    },
+  };
+
+  const fMerge = navigatorFixture(
+    {
+      fromStdOnly: "std-only",
+      shadowedByInject: "from-std",
+      shadowedByOwner: "from-std",
+      openPane: "std-cannot-override-owner",
+    },
+    mergeHarness,
+    {
+      optionEntries: [plainEntry, customTEntry],
+      localeBind: (ns) => (key) => `${ns}:${key}`,
+    },
+  );
+  fMerge.open();
+  // 同一会话多次重渲染不得重复调用 entry.inject
+  fMerge.draw();
+  fMerge.draw();
+  assert.deepEqual(injectCallsByEntry.plain, ["session-regression"], "同一 (entry × sessionId) 重渲染必须复用 inject 缓存");
+  assert.deepEqual(injectCallsByEntry.customT, ["session-regression"]);
+
+  const pPlain = capturedPlain[0];
+  assert.equal(pPlain.fromStdOnly, "std-only", "透传 standardProps 独有键");
+  assert.equal(pPlain.t("hello"), "opt-ns:hello", "locale 绑定的 t 生效");
+  assert.equal(pPlain.shadowedByInject, "from-inject", "entry.inject 应覆盖 standardProps 同名键");
+  assert.equal(pPlain.fromInjectOnly, "inject:session-regression");
+  assert.equal(pPlain.locked, false, "ownerProps.locked 必须覆盖 entry.inject 同名键");
+  assert.equal(typeof pPlain.dismiss, "function", "ownerProps.dismiss 必须覆盖 entry.inject 同名键");
+  assert.equal(typeof pPlain.openPane, "function", "ownerProps.openPane 必须覆盖 standardProps 同名键");
+
+  const pCustomT = capturedCustomT[0];
+  assert.equal(pCustomT.t, injectedT, "entry.inject 返回的 t 应按优先级覆盖 locale 绑定的 t");
+
+  // 切换 sessionId 后重新调用 entry.inject(newSessionId)，切回旧 sessionId 时继续命中缓存
+  fMerge.props.sessionId = "session-other";
+  fMerge.draw();
+  fMerge.open();
+  assert.deepEqual(injectCallsByEntry.plain, ["session-regression", "session-other"], "新 sessionId 必须独立调用 entry.inject");
+  assert.equal(capturedPlain.at(-1).fromInjectOnly, "inject:session-other");
+
+  fMerge.props.sessionId = "session-regression";
+  fMerge.draw();
+  fMerge.open();
+  assert.deepEqual(injectCallsByEntry.plain, ["session-regression", "session-other"], "切回已缓存 sessionId 不得重复调用 entry.inject");
+  assert.equal(capturedPlain.at(-1).fromInjectOnly, "inject:session-regression");
+});
+
+test("0.5.0：label 崩溃回退不落入崩溃插件的 data-plugin 作用域，正常态保留 data-plugin 与 data-slot 锚点", () => {
+  const snapshot = makeBadgedSnapshot();
+
+  // 1) 正常态：.dsmn_label 内部包 <span data-plugin="@third-party/label" data-slot="conversation.input.model.label" style={{display:"contents"}}>
+  const okHarness = makeTagHarness();
+  const GoodLabel = (p) => okHarness.React.createElement("b", { className: "third-party-lbl" }, p.model.name);
+  const fOk = navigatorFixture(
+    { directory: staticDirectory(snapshot) },
+    okHarness,
+    { labelEntries: [{ component: GoodLabel, module: "@third-party/label", registrant: "third-party" }] },
+  );
+  const okTrigLabel = findElement(fOk.trigger(), (n) => n.props.className === "dsmn_label");
+  const okAnchor = findElement(okTrigLabel, (n) => n.props["data-slot"] === "conversation.input.model.label");
+  assert.ok(okAnchor, "正常态必须保留 data-slot=conversation.input.model.label 锚点");
+  assert.equal(okAnchor.props["data-plugin"], "@third-party/label");
+  assert.deepEqual(plain(okAnchor.props.style), { display: "contents" });
+  assert.ok(findElement(okAnchor, (n) => n.props.className === "third-party-lbl"));
+
+  // 2) 渲染期崩溃回退态：fallbackNode (.dsmn_badgedName) 必须在 dsh-model-navigator 自身作用域内，不得被崩溃插件的 data-plugin 包裹
+  const crashFixture = navigatorFixture(
+    { directory: staticDirectory(snapshot) },
+    makeTagHarness(),
+    {
+      labelEntries: [{ component: () => { throw new Error("scope hole crash"); }, module: "@crashed/label", registrant: "crashed" }],
+      resolveText: (t) => (typeof t === "object" && t !== null ? (t.en ?? t.zh ?? "") : String(t)),
+    },
+  );
+  const crashTrigLabel = findElement(crashFixture.trigger(), (n) => n.props.className === "dsmn_label");
+  assert.ok(findElement(crashTrigLabel, (n) => n.props.className === "dsmn_badgedName"), "触发器崩溃回退应渲染内建 .dsmn_badgedName");
+  assert.equal(
+    findElement(crashTrigLabel, (n) => n.props["data-plugin"] === "@crashed/label"),
+    null,
+    "触发器崩溃回退的 fallbackNode 不得包在崩溃插件的 data-plugin 作用域内",
+  );
+  assert.equal(
+    findElement(crashTrigLabel, (n) => n.props["data-slot"] === "conversation.input.model.label"),
+    null,
+    "触发器崩溃回退后不应残留第三方 label 锚点包裹本插件 fallback",
+  );
+
+  const crashRootLabel = findElement(
+    findElement(crashFixture.open(), (n) => n.props["data-cell"] === "model"),
+    (n) => n.props.className === "dsmn_label",
+  );
+  assert.ok(findElement(crashRootLabel, (n) => n.props.className === "dsmn_badgedName"));
+  assert.equal(findElement(crashRootLabel, (n) => n.props["data-plugin"] === "@crashed/label"), null);
+
+  const crashRowLabel = findElement(
+    findModelRowById(crashFixture.openModels(), "deepseek-flash"),
+    (n) => n.props.className === "dsmn_label",
+  );
+  assert.ok(findElement(crashRowLabel, (n) => n.props.className === "dsmn_badgedName"));
+  assert.equal(findElement(crashRowLabel, (n) => n.props["data-plugin"] === "@crashed/label"), null);
+  assert.ok(crashFixture.window.__DSMN_DIAG__.label.errors >= 1);
+  assert.ok(crashFixture.window.__DSMN_DIAG__.label.fallbacks >= 1);
+
+  // 3) inject 抛错回退态：同样不得残留崩溃插件的 data-plugin 包裹
+  const injectCrashFixture = navigatorFixture(
+    { directory: staticDirectory(snapshot) },
+    makeTagHarness(),
+    {
+      labelEntries: [{
+        component: GoodLabel,
+        module: "@crashed/inject-label",
+        registrant: "crashed-inject",
+        inject: () => { throw new Error("label inject boom"); },
+      }],
+      resolveText: (t) => (typeof t === "object" && t !== null ? (t.en ?? t.zh ?? "") : String(t)),
+    },
+  );
+  const injectCrashLabel = findElement(injectCrashFixture.trigger(), (n) => n.props.className === "dsmn_label");
+  assert.ok(findElement(injectCrashLabel, (n) => n.props.className === "dsmn_badgedName"));
+  assert.equal(findElement(injectCrashLabel, (n) => n.props["data-plugin"] === "@crashed/inject-label"), null);
+  assert.equal(injectCrashFixture.window.__DSMN_DIAG__.label.errors, 1);
+  assert.ok(injectCrashFixture.window.__DSMN_DIAG__.label.fallbacks >= 1);
+});

@@ -1745,8 +1745,12 @@
             content = fallbackNode;
           } else {
             DIAG.label.renders += 1;
-            var node = h(labelEntry.component, built.props);
-            var guarded = SlotEntryBoundary === null ? node : h(
+            var anchored = h(
+              "span",
+              { "data-plugin": slotEntryModule(labelEntry), "data-slot": LABEL_SLOT, style: ANCHOR_STYLE },
+              h(labelEntry.component, built.props)
+            );
+            content = SlotEntryBoundary === null ? anchored : h(
               SlotEntryBoundary,
               {
                 key: "label-" + String(entryIdentityKey(labelEntry)) + "-" + String(labelSlot.version) + "-" + String(sessionId),
@@ -1754,12 +1758,7 @@
                 onError: recordLabelError,
                 onFallback: function () { DIAG.label.fallbacks += 1; }
               },
-              node
-            );
-            content = h(
-              "span",
-              { "data-plugin": slotEntryModule(labelEntry), "data-slot": LABEL_SLOT, style: ANCHOR_STYLE },
-              guarded
+              anchored
             );
           }
         }
