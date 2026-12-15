@@ -1,12 +1,12 @@
 # v0.5.0 验证记录
 
-验证日期：2026-12-15。目标宿主 DeepSeek Harness Desktop `0.3.0-rc.2`（macOS）。本记录严格区分以下三类证据：离线自动化测试、真实宿主模块隔离接入验证，以及尚未执行的桌面实机核验。
+验证日期：2026-12-15。目标宿主 DeepSeek Harness Desktop `0.3.0-rc.2`（macOS）。本记录严格区分以下三类证据与打包核验：离线自动化测试、真实宿主模块隔离接入验证、确定性打包与解包核验，以及尚未执行的桌面实机核验。
 
 ## 1. 离线自动化测试（`npm run check`）
 
 - 结果：**208 项全部通过（0 失败）**，较 `v0.4.0` 的 174 项新增 34 项回归测试。
 - 新增覆盖维度：
-  - `engines.dsh` 版本门禁（`^0.3.0-rc.2`）、`./icon` 导出与核心层 DeepSeek `off` 档位过滤 / `model.badge` 保留；
+  - 核心层 DeepSeek `off` 档位过滤（`OFF_HIDDEN_PROVIDERS` / `effortChoices` / `preferredEffort`）与 `buildCatalog` 透传只读 `model.badge`；
   - 9 项客户端服务 `inject` 声明、可续聊子代理（`mode === "continuable"`）与非可续聊子代理分流、`@deepseek-ai/dsh-client-ui-primitives/client` 优先加载与根导入/原生回退；
   - `meta.stylesheets["src/client/model-navigator.css"]` 样式托管、CSS Anchor Positioning（`--dsh-model-anchor` / `--dsh-frame-overlay-top` / `100dvh`）、`.dsmn_menu:not([data-menu-material])` 材质隔离与回退 `data-window-drag-exclude`、`useDocumentPortal` 与 `useMobile`；
   - 目录内建 `model.badge` 渲染（`ctx.locale.resolveText` + `Tag`、触发器角标在前 / 菜单与行角标在后、崩溃回退保持在本插件作用域内）以及 DeepSeek 路由下非默认 `off` 的 UI 隐藏、记住值回退与提交前实时校验拦截；
@@ -27,6 +27,7 @@
 
 ## 3. 确定性打包与解包核验（`npm run package`）
 
+- `tools/package-tgz.mjs` 在打包阶段校验 `package.json` 的 `exports` 目标文件（含 `./icon` 指向的 `icon.svg`）及 `meta` / `icon` / `dsh` 字段一致性。
 - 产出 `dist/dsh-model-navigator-0.5.0.tgz`、`dist/dsh-model-navigator.tgz` 与 `dist/SHA256SUMS`，连续两次执行 `npm run package` 产出完全一致的 SHA-256（确定性构建）。
 - 在 `dist/` 下执行 `shasum -a 256 -c SHA256SUMS` 校验两份安装包均通过。
 - 将 `dist/dsh-model-navigator-0.5.0.tgz` 解压至独立临时目录核查：包内不存在测试探针 `lib/client.with-embeds.js`，`lib/client.js` 不含 `__DSH_MODEL_NAVIGATOR_CORE__`，且在解包后的 `package/` 目录运行 `npm run check` 208 项全部通过。

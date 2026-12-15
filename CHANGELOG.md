@@ -19,7 +19,7 @@
 ### 模型菜单子槽位与 Agent Teams 兼容
 
 - 统一桥接 `conversation.input.model.label`、`conversation.input.model.options`（按 `order` 排序）与 `conversation.input.model.pane`（`detail` 详情页），兼容内置 Agent Teams 等插件注册的根层开关与详情页。
-- 透传宿主全部标准 props，支持 `entry.inject(sessionId)` 返回的 `hooks` / `keyedHooks`（经 `useSyncExternalStoreWithSelector` 稳定选择与按 `source` 隔离缓存）及按会话 `binding` 生命周期缓存。
+- 透传宿主全部标准 props，支持 `entry.inject(sessionId)` 返回的 `hooks` / `keyedHooks`（基于 `React.useSyncExternalStore` 内联实现带 `selector`/`equal` 记忆化的稳定选择与按 `source` 隔离缓存）及按会话 `binding` 生命周期缓存。
 - 为子槽位条目补齐 `data-plugin` 锚点以兼容 `@scope` 样式隔离，并由独立 `SlotEntryBoundary` 实现错误隔离（且不随无关兄弟条目变动而重挂载健康插件）。
 - 完整对齐详情页键盘、焦点、`dismiss` 同步归还焦点、`reportFailure`、`onBlur`、`onMouseDown` 与根层方向键遍历扩展项；locale revision 变化时刷新子条目 `t` 引用。
 

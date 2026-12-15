@@ -98,7 +98,7 @@ Codex Subscription 对所有根会话注册 priority -10 的模型入口，非�
 `0.3.0-rc.2` 官方入口在 `children` 中声明了三个模型子槽位：`conversation.input.model.label`（`single/session`）、`conversation.input.model.options`（`list/session`）与 `conversation.input.model.pane`（`keyed/session`）。导航器继续不重复声明 `children`，通过 `ctx.slots` 读接口（`entriesOfSlot / subscribe / getVersion`）统一桥接：
 
 - 动态收集并透传宿主全部 `standardProps`；
-- 对 `entry.inject(sessionId)` 结果按会话 `binding`（`WeakMap`）缓存（缺少 `binding` 时有界降级），提取并封装 `hooks` / `keyedHooks`（经 `useSyncExternalStoreWithSelector` 稳定选择并按 `source` 隔离缓存）；
+- 对 `entry.inject(sessionId)` 结果按会话 `binding`（`WeakMap`）缓存（缺少 `binding` 时有界降级），提取并封装 `hooks` / `keyedHooks`（基于 `React.useSyncExternalStore` 内联实现带 `selector`/`equal` 记忆化的稳定选择并按 `source` 隔离缓存）；
 - 为每个子条目包裹 `data-plugin` 锚点兼容宿主 `@scope` 样式隔离，并以独立 `SlotEntryBoundary`（按条目稳定身份设 key，避免兄弟条目增删重挂载健康插件）做错误隔离，计数与错误记入 `window.__DSMN_DIAG__.label` 与 `window.__DSMN_DIAG__.childSlots`；
 - `options` 按 `order` 排序渲染于根层并纳入方向键遍历；`pane` 作为 `detail` 详情页渲染，完整对齐 `dismiss` 同步归还焦点、`reportFailure`、`onBlur`、`onMouseDown` 以及 locale revision 变更时刷新子条目 `t` 引用。
 - **已知边界**：宿主私有 `SlotRegistry._stores` 不可跨插件读取；若未来某个子槽位条目声明了 `store` 并依赖 `useStore` / `actions`，该条目会由 `SlotEntryBoundary` 安全隔离降级而不影响主模型选择器（`0.3.0-rc.2` 内置 Agent Teams 等条目不使用 `store`）。
