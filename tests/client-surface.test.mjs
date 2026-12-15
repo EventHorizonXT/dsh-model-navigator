@@ -182,11 +182,15 @@ function makeHarness(overrides = {}) {
   const harness = { React, render: null, document: createFakeDocument(), onCommit: overrides.onCommit || null };
 
   function flushEffects(tree) {
-    if (typeof harness.onCommit === "function") harness.onCommit(tree);
     const batch = pendingEffects.splice(0, pendingEffects.length);
+    if (typeof harness.onCommit === "function") harness.onCommit(tree);
     for (const item of batch) {
       const prev = item.hooks[item.index];
-      if (prev !== undefined && prev.hooks === true && typeof prev.cleanup === "function") prev.cleanup();
+      if (prev !== undefined && prev.hooks === true && typeof prev.cleanup === "function") {
+        const cleanupPrev = prev.cleanup;
+        prev.cleanup = undefined;
+        cleanupPrev();
+      }
       const cleanup = item.fn();
       item.hooks[item.index] = {
         hooks: true,
@@ -811,6 +815,7 @@ test("apply() registers the model seat at priority -20, with id/locale", () => {
   assert.ok(css.includes("--dsw-alias-"), "styles must use theme aliases");
   assert.ok(!css.includes("!important"), "styles must not fight other plugins");
   assert.equal(window.__DSMN_DIAG__.styles.mode, "meta", "DIAG.styles.mode 必须标记为 meta");
+  assert.equal("inserted" in window.__DSMN_DIAG__.styles, false, "DIAG.styles 不再保留已过时的 inserted 字段");
   assert.ok(window.__DSMN_DIAG__.styles.length > 0, "DIAG.styles.length 必须记录样式长度");
   assert.equal(localeRegistrations.length, 1);
   assert.equal(localeRegistrations[0][0], "model-navigator");
@@ -1745,22 +1750,43 @@ function attachFocusRefs(tree, log) {
   return nodes;
 }
 
-/** 模拟 React 提交阶段回填 trigger / menu / search / 行按钮的 ref，供首帧聚焦测试真实触发 focus()。 */
-function placeMenu(f, log) {
+/** 模拟 React 提交阶段回填 trigger / menu / search / 行按钮的 ref，并在节点卸载时清理旧引用。 */
+function placeMenu(f, log, options = {}) {
   let latestItems = [];
+  let triggerRefObj = null;
+  let menuRefObj = null;
+  let searchRefObj = null;
   f.harness.onCommit = (tree) => {
     const trig = findElement(tree, (n) => n.props.className === "dsmn_trigger");
-    if (trig !== null && trig.props.ref && trig.props.ref.current === null) {
-      trig.props.ref.current = { focus() { log.push("trigger"); } };
+    if (trig !== null && trig.props.ref) {
+      triggerRefObj = trig.props.ref;
+      if (triggerRefObj.current === null) {
+        triggerRefObj.current = { focus() { log.push("trigger"); } };
+      }
+    } else if (triggerRefObj !== null) {
+      triggerRefObj.current = null;
     }
+
     const menu = findElement(tree, (n) => n.props.className === "dsmn_menu");
-    if (menu !== null && menu.props.ref && menu.props.ref.current === null) {
-      menu.props.ref.current = { parentNode: f.document.body || null };
+    if (menu !== null && menu.props.ref) {
+      menuRefObj = menu.props.ref;
+      if (menuRefObj.current === null) {
+        menuRefObj.current = { parentNode: "menuParent" in options ? options.menuParent : (f.document.body || null) };
+      }
+    } else if (menuRefObj !== null) {
+      menuRefObj.current = null;
     }
+
     const input = findElement(tree, (n) => n.props.role === "searchbox");
-    if (input !== null && input.props.ref && input.props.ref.current === null) {
-      input.props.ref.current = { label: "search", value: "", focus() { log.push("search"); } };
+    if (input !== null && input.props.ref) {
+      searchRefObj = input.props.ref;
+      if (searchRefObj.current === null) {
+        searchRefObj.current = { label: "search", value: "", focus() { log.push("search"); } };
+      }
+    } else if (searchRefObj !== null) {
+      searchRefObj.current = null;
     }
+
     latestItems = attachFocusRefs(tree, log);
   };
   return () => latestItems;
@@ -2489,6 +2515,7 @@ test("0.5.0：CSS Anchor Positioning 替代 JS 定位，材质隔离、窗口拖
   const trigger = findElement(tree, (n) => n.props.className === "dsmn_trigger");
   const menu = findElement(tree, (n) => n.props.className === "dsmn_menu");
   assert.ok(trigger.props.style && trigger.props.style["--dsh-model-anchor"], "触发器必须设置 CSS anchor 变量");
+  assert.ok(!trigger.props.style["--dsh-model-anchor"].startsWith("--dsmn-dsmn-"), "anchor 名不得出现双重 --dsmn- 前缀");
   assert.equal(menu.props.style["--dsh-model-anchor"], trigger.props.style["--dsh-model-anchor"], "菜单与触发器必须共用同一锚点名");
   assert.equal(menu.props.style.visibility, undefined, "CSS Anchor 首帧可见，无需隐藏测量");
   assert.equal(menu.props["data-model-menu"], "");
@@ -2544,6 +2571,15 @@ test("0.5.0：CSS Anchor Positioning 替代 JS 定位，材质隔离、窗口拖
   assert.ok(
     css.includes("@media (pointer:coarse){.dsmn_searchRow .dsmn_search{font-size:16px}}"),
     "触屏设备下搜索框字号应为 16px 以防自动缩放",
+  );
+  assert.ok(
+    css.includes("@media (hover:none){.dsmn_pin{visibility:visible}}"),
+    "无 hover 能力的触屏设备应直接显示星标按钮",
+  );
+  assert.match(cssRule(css, ".dsmn_cellChevron"), /color:var\(--dsw-alias-label-tertiary\)/);
+  assert.ok(
+    css.includes("@media (prefers-reduced-motion:reduce){.dsmn_chevron,.dsmn_groupChevron,.dsmn-switch,.dsmn-switch-knob{transition:none}.dsmn_stateDot{animation:none}}"),
+    "减少动态效果应覆盖全部过渡与脉冲动画",
   );
 });
 
@@ -3030,7 +3066,7 @@ test("0.4.0 层级：折叠箭头始终是同一个节点，由样式旋转", ()
   assert.ok(all.length > 2);
   assert.deepEqual([...new Set(all)], ["›"], "展开和折叠用同一个图标");
   assert.match(styleTextOf(f), /\.dsmn_providerToggle\[aria-expanded=true\] \.dsmn_groupChevron[^{]*\{transform:rotate\(90deg\)/);
-  assert.match(styleTextOf(f), /prefers-reduced-motion:reduce\)\{\.dsmn_groupChevron\{transition:none/);
+  assert.match(styleTextOf(f), /prefers-reduced-motion:reduce\)\{[^}]*\.dsmn_groupChevron[^}]*\{transition:none/);
 });
 
 test("0.4.0 层级：高亮覆盖整行（含星标与 ›），星标列对齐", () => {
@@ -3441,4 +3477,240 @@ test("0.5.0：meta.stylesheets 导出不会向 window 泄漏全局变量", () =>
   const leaked = Object.keys(sandbox).filter((key) => !beforeKeys.has(key));
   assert.deepEqual(leaked, [], "bundle 执行及读取 meta.stylesheets 不得向 window 泄漏全局变量");
   assert.equal(sandbox.CSS, nativeCSS, "不得覆盖原生 window.CSS");
+});
+
+test("0.5.0：ComposerEntry 透传 standardProps 保留 sessionId 与宿主标准 hooks，剔除 children 与插件私有字段", () => {
+  const harness = makeHarness();
+  let capturedView = null;
+  const origCreateElement = harness.React.createElement;
+  harness.React.createElement = (type, props, ...children) => {
+    if (typeof type === "function" && type.name === "ModelNavigator") capturedView = props;
+    return origCreateElement(type, props, ...children);
+  };
+  const { exports, render } = loadBundle(CLIENT, harness);
+  const { ctx, registrations } = fakeCtx();
+  exports.apply(ctx);
+  const face = registrations[0].options.inject("session-std");
+  const useSession = () => ({ id: "session-std" });
+  const useProjection = () => null;
+  const useTheme = () => "dark";
+  const useMobile = () => false;
+  const useDocumentPortal = () => null;
+
+  render(registrations[0].component({
+    ...face,
+    t: (k) => k,
+    locked: false,
+    children: ["host-child-must-not-leak"],
+    childSlots: { internal: true },
+    resolveText: (v) => String(v),
+    useSession,
+    useProjection,
+    useTheme,
+    useMobile,
+    useDocumentPortal,
+    customHostProp: "preserved",
+  }));
+
+  assert.ok(capturedView && capturedView.standardProps, "ModelNavigator 必须收到 standardProps");
+  const std = capturedView.standardProps;
+  assert.equal(std.sessionId, "session-std", "standardProps 必须保留 sessionId");
+  assert.equal(std.useSession, useSession);
+  assert.equal(std.useProjection, useProjection);
+  assert.equal(std.useTheme, useTheme);
+  assert.equal(std.useMobile, useMobile);
+  assert.equal(std.useDocumentPortal, useDocumentPortal);
+  assert.equal(std.customHostProp, "preserved");
+  assert.equal("children" in std, false, "standardProps 必须排除 children 以免污染子槽位组件");
+  for (const own of [
+    "available", "store", "draftStore", "directory", "reason", "lastError",
+    "resolve", "load", "select", "labels", "childSlots", "resolveText", "t", "locked",
+  ]) {
+    assert.equal(own in std, false, `standardProps 不得包含插件私有字段 ${own}`);
+  }
+});
+
+test("0.5.0：useDocumentPortal 与 useMobile 异常及非法返回值安全降级（$$typeof 校验 + DIAG.dom.portalError 同步）", () => {
+  // 1) useDocumentPortal 抛错时，有 ReactDOM 回退到 portal 并记录 portalError；随后正常回退清空 portalError
+  const h1 = makeHarness();
+  h1.document.body = { tagName: "BODY" };
+  let portalCalls = 0;
+  h1.ReactDOM = {
+    createPortal(node) {
+      portalCalls += 1;
+      return { type: "legacy-portal", props: { children: [node], "data-legacy-portal": "1" } };
+    },
+  };
+  let shouldThrowPortal = true;
+  const f1 = navigatorFixture({
+    useDocumentPortal: () => {
+      if (shouldThrowPortal) throw new Error("doc portal hook boom");
+      return null;
+    },
+  }, h1);
+  assert.doesNotThrow(() => f1.open());
+  assert.equal(portalCalls, 1);
+  assert.equal(f1.window.__DSMN_DIAG__.dom.mode, "portal");
+  assert.equal(f1.window.__DSMN_DIAG__.dom.portalAvailable, true);
+  assert.equal(f1.window.__DSMN_DIAG__.dom.portalError, "doc portal hook boom");
+
+  // 本轮不再抛错、正常回退 ReactDOM.createPortal 时必须清空陈旧 portalError
+  shouldThrowPortal = false;
+  f1.draw();
+  assert.equal(f1.window.__DSMN_DIAG__.dom.mode, "portal");
+  assert.equal(f1.window.__DSMN_DIAG__.dom.portalError, null, "正常回退且本轮无错时必须清空 portalError");
+
+  // 2) 无 ReactDOM 时 useDocumentPortal 抛错退回 inline，并保留 portalError；随后无错退回 inline 清空 portalError
+  let throwInline = true;
+  const f2 = navigatorFixture({
+    useDocumentPortal: () => {
+      if (throwInline) throw new Error("inline hook boom");
+      return null;
+    },
+  });
+  assert.doesNotThrow(() => f2.open());
+  assert.equal(f2.window.__DSMN_DIAG__.dom.mode, "inline");
+  assert.equal(f2.window.__DSMN_DIAG__.dom.portalAvailable, false);
+  assert.equal(f2.window.__DSMN_DIAG__.dom.portalError, "inline hook boom");
+  throwInline = false;
+  f2.draw();
+  assert.equal(f2.window.__DSMN_DIAG__.dom.mode, "inline");
+  assert.equal(f2.window.__DSMN_DIAG__.dom.portalError, null);
+
+  // 3) useDocumentPortal 返回普通对象 / DOM 样对象（无 $$typeof）必须被拦截并回退
+  for (const invalidObj of [{}, { nodeType: 1, tagName: "DIV" }]) {
+    const hInvalid = makeHarness();
+    hInvalid.document.body = { tagName: "BODY" };
+    let fallbackCalls = 0;
+    hInvalid.ReactDOM = {
+      createPortal(node) {
+        fallbackCalls += 1;
+        return { type: "legacy-portal", props: { children: [node] } };
+      },
+    };
+    const fInvalid = navigatorFixture({ useDocumentPortal: () => invalidObj }, hInvalid);
+    fInvalid.open();
+    assert.equal(fallbackCalls, 1, "无 $$typeof 的对象必须回退 ReactDOM.createPortal");
+    assert.equal(fInvalid.window.__DSMN_DIAG__.dom.mode, "portal");
+
+    const fInvalidInline = navigatorFixture({ useDocumentPortal: () => invalidObj });
+    fInvalidInline.open();
+    assert.equal(fInvalidInline.window.__DSMN_DIAG__.dom.mode, "inline");
+    assert.equal(fInvalidInline.window.__DSMN_DIAG__.dom.portalAvailable, false);
+  }
+
+  // 4) 带 $$typeof 的 React exotic 组件对象被接受为有效 DocumentPortal
+  const exoticPortal = { $$typeof: Symbol.for("react.memo"), type: () => null };
+  const fExotic = navigatorFixture({ useDocumentPortal: () => exoticPortal });
+  const exoticOpened = fExotic.open();
+  assert.ok(findElement(exoticOpened, (n) => n.type === exoticPortal));
+  assert.equal(fExotic.window.__DSMN_DIAG__.dom.mode, "document-portal");
+  assert.equal(fExotic.window.__DSMN_DIAG__.dom.portalAvailable, true);
+
+  // 5) useMobile 抛错时安全降级为 false（不崩溃，桌面端仍自动聚焦搜索框）
+  const log = [];
+  const fMobileThrow = navigatorFixture({
+    directory: staticDirectory(searchable({ ...SNAPSHOT, current: null })),
+    useMobile: () => { throw new Error("responsive context missing"); },
+  });
+  fMobileThrow.expandProviders("deepseek-account", "vendor-b");
+  placeMenu(fMobileThrow, log);
+  assert.doesNotThrow(() => fMobileThrow.open());
+  assert.deepEqual(log, ["search"], "useMobile 抛错降级为 false 后应按桌面端聚焦搜索框");
+});
+
+test("0.5.0：DIAG.dom 关闭复位、仅 useDocumentPortal 时 portalAvailable 为 true 及识别 data-document-portal", () => {
+  const harness = makeHarness();
+  const FakeDocPortal = ({ children }) => harness.React.createElement("div", { "data-document-portal": "" }, children);
+  const portalHost = {
+    tagName: "DIV",
+    getAttribute(name) { return name === "data-document-portal" ? "" : null; },
+  };
+  const f = navigatorFixture({ useDocumentPortal: () => FakeDocPortal }, harness);
+  const log = [];
+  placeMenu(f, log, { menuParent: portalHost });
+
+  // 关闭态：虽无 react-dom，但 useDocumentPortal 有效，portalAvailable 应为 true
+  f.draw();
+  assert.equal(f.window.__DSMN_DIAG__.dom.portalAvailable, true, "无 react-dom 但有有效 useDocumentPortal 时 portalAvailable 必须为 true");
+  assert.equal(f.window.__DSMN_DIAG__.dom.mode, "closed");
+  assert.equal(f.window.__DSMN_DIAG__.dom.panelAncestorSlot, null);
+
+  // 打开态：识别宿主 data-document-portal 容器
+  const opened = f.open();
+  const menuRef = findElement(opened, (n) => n.props.className === "dsmn_menu").props.ref;
+  assert.ok(menuRef.current !== null);
+  assert.equal(f.window.__DSMN_DIAG__.dom.mode, "document-portal");
+  assert.equal(f.window.__DSMN_DIAG__.dom.panelAncestorSlot, "div[data-document-portal]");
+
+  // 关闭后：复位 mode="closed" 与 panelAncestorSlot=null，且 placeMenu 清理旧 ref
+  f.trigger().props.onClick();
+  f.draw();
+  assert.equal(f.window.__DSMN_DIAG__.dom.mode, "closed", "关闭菜单后 DIAG.dom.mode 必须复位为 closed");
+  assert.equal(f.window.__DSMN_DIAG__.dom.panelAncestorSlot, null, "关闭菜单后 panelAncestorSlot 必须复位为 null");
+  assert.equal(menuRef.current, null, "placeMenu 应在菜单关闭时清理旧 menuRef.current");
+});
+
+test("0.5.0：CSS anchor 名清洗 React 19 «r0» / React 18 :r0:，无 useId 或清洗为空时按实例递增且无双重前缀", () => {
+  const anchorOf = (useIdImpl, sessionId = "session-1") => {
+    const harness = makeHarness();
+    if (useIdImpl !== undefined) harness.React.useId = useIdImpl;
+    const f = navigatorFixture({ sessionId }, harness);
+    const tree = f.open();
+    const trigger = findElement(tree, (n) => n.props.className === "dsmn_trigger");
+    const menu = findElement(tree, (n) => n.props.className === "dsmn_menu");
+    assert.equal(menu.props.style["--dsh-model-anchor"], trigger.props.style["--dsh-model-anchor"]);
+    return trigger.props.style["--dsh-model-anchor"];
+  };
+
+  assert.equal(anchorOf(() => "«r0»"), "--dsmn-r0", "React 19 useId 格式 «r0» 应清洗为 --dsmn-r0");
+  assert.equal(anchorOf(() => ":r0:"), "--dsmn-r0", "React 18 useId 格式 :r0: 应清洗为 --dsmn-r0");
+  assert.equal(anchorOf(() => "dsmn-r2"), "--dsmn-r2", "已有 dsmn- 前缀不得拼成 --dsmn-dsmn-");
+
+  // 同一 bundle 内的两个实例：无 useId（且 sessionId 含非 ASCII 易冲突）或 useId 清洗为空时必须按实例递增互不冲突
+  const harness = makeHarness();
+  const { exports, render } = loadBundle(CLIENT, harness);
+  const { ctx, registrations } = fakeCtx();
+  exports.apply(ctx);
+  const faceA = registrations[0].options.inject("会话-1");
+  const faceB = registrations[0].options.inject("对话-1");
+  const renderPair = () => render(harness.React.createElement(
+    "div",
+    null,
+    registrations[0].component({ ...faceA, t: T, locked: false }),
+    registrations[0].component({ ...faceB, t: T, locked: false }),
+  ));
+  const pair1 = renderPair();
+  const triggers1 = collectElements(pair1, (n) => n.props.className === "dsmn_trigger");
+  assert.equal(triggers1.length, 2);
+  const a1 = triggers1[0].props.style["--dsh-model-anchor"];
+  const b1 = triggers1[1].props.style["--dsh-model-anchor"];
+  assert.notEqual(a1, b1, "无 useId 且非 ASCII sessionId 的两个实例不得锚点冲突");
+  assert.match(a1, /^--dsmn-i\d+$/);
+  assert.match(b1, /^--dsmn-i\d+$/);
+
+  // 重渲染时每个实例保持自己的锚点不变
+  const pair2 = renderPair();
+  const triggers2 = collectElements(pair2, (n) => n.props.className === "dsmn_trigger");
+  assert.equal(triggers2[0].props.style["--dsh-model-anchor"], a1);
+  assert.equal(triggers2[1].props.style["--dsh-model-anchor"], b1);
+
+  // useId 清洗后为空字符时同样回退到实例递增序号
+  const emptyIdHarness = makeHarness();
+  emptyIdHarness.React.useId = () => "«»";
+  const emptyBundle = loadBundle(CLIENT, emptyIdHarness);
+  const emptyCtx = fakeCtx();
+  emptyBundle.exports.apply(emptyCtx.ctx);
+  const eFaceA = emptyCtx.registrations[0].options.inject("s-a");
+  const eFaceB = emptyCtx.registrations[0].options.inject("s-b");
+  const ePair = emptyBundle.render(emptyIdHarness.React.createElement(
+    "div",
+    null,
+    emptyCtx.registrations[0].component({ ...eFaceA, t: T, locked: false }),
+    emptyCtx.registrations[0].component({ ...eFaceB, t: T, locked: false }),
+  ));
+  const eTriggers = collectElements(ePair, (n) => n.props.className === "dsmn_trigger");
+  assert.notEqual(eTriggers[0].props.style["--dsh-model-anchor"], eTriggers[1].props.style["--dsh-model-anchor"]);
+  assert.match(eTriggers[0].props.style["--dsh-model-anchor"], /^--dsmn-i\d+$/);
+  assert.match(eTriggers[1].props.style["--dsh-model-anchor"], /^--dsmn-i\d+$/);
 });
