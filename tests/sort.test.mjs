@@ -192,7 +192,7 @@ test("U05：两个供应商各有同名模型时都必须可选，身份互不�
   assert.equal(catalog.modelOf.get('["p2","shared-model"]').providerId, "p2");
 });
 
-test("0.5.0：buildCatalog 透传只读 model.badge，且不修改冻结的宿主对象", () => {
+test("26.12.17：buildCatalog 透传只读 model.badge，且不修改冻结的宿主对象", () => {
   const badge = { text: { en: "New", zh: "新" }, tone: "info" };
   const frozenOrigin = deepFreeze({
     groups: [

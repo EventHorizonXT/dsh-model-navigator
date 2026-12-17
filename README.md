@@ -1,10 +1,10 @@
 # DSH Model Navigator
 
-[![Version](https://img.shields.io/badge/version-0.5.0-blue.svg)](https://github.com/EventHorizonXT/dsh-model-navigator/releases)
-[![Host](https://img.shields.io/badge/DeepSeek%20Harness-0.3.0--rc.2-0f172a.svg)](https://github.com/EventHorizonXT/dsh-model-navigator)
+[![Version](https://img.shields.io/badge/version-26.12.17-blue.svg)](https://github.com/EventHorizonXT/dsh-model-navigator/releases)
+[![Host](https://img.shields.io/badge/DeepSeek%20Harness-0.3.0--rc.3-0f172a.svg)](https://github.com/EventHorizonXT/dsh-model-navigator)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](./LICENSE)
 
-简体中文 · [English](./README.en.md) · [下载安装包 (v0.5.0)](https://github.com/EventHorizonXT/dsh-model-navigator/releases/download/v0.5.0/dsh-model-navigator-0.5.0.tgz) · [Releases](https://github.com/EventHorizonXT/dsh-model-navigator/releases) · [问题反馈](https://github.com/EventHorizonXT/dsh-model-navigator/issues)
+简体中文 · [English](./README.en.md) · [下载安装包 (v26.12.17)](https://github.com/EventHorizonXT/dsh-model-navigator/releases/download/v26.12.17/dsh-model-navigator-26.12.17.tgz) · [Releases](https://github.com/EventHorizonXT/dsh-model-navigator/releases) · [问题反馈](https://github.com/EventHorizonXT/dsh-model-navigator/issues)
 
 **DSH Model Navigator** 是为 **DeepSeek Harness Desktop** 设计的模型选择器插件。它替换聊天输入框中的默认模型选择入口，直接沿用你已有的供应商、账户和模型列表，提供全局搜索、收藏夹、模型家族分组和思维强度切换，并支持随时一键切回原选择器。
 
@@ -32,15 +32,15 @@
 
 | 项目 | 说明 |
 | :--- | :--- |
-| **插件版本** | `0.5.0` |
-| **宿主版本要求** | DeepSeek Harness Desktop `^0.3.0-rc.2`（已在真实 `0.3.0-rc.2` 宿主模块上通过 6 项接入验证，待实机核验；`0.2.x` 宿主请使用 `v0.4.0`） |
+| **插件版本** | `26.12.17` |
+| **宿主版本要求** | DeepSeek Harness Desktop `^0.3.0-rc.2`（已在真实 `0.3.0-rc.2` 与 `0.3.0-rc.3` 宿主模块上通过 6 项接入验证，并在 `0.3.0-rc.3`（macOS）实机试用确认可用；`0.2.x` 宿主请使用 `v0.4.0`） |
 | **前置要求** | **必须保持官方模型选择插件启用**（它负责提供共享目录服务、`/model` 命令及模型子槽位声明） |
 
 ### 方式一：通过安装包安装（推荐）
 
-1. 前往 [Releases](https://github.com/EventHorizonXT/dsh-model-navigator/releases) 下载安装包 [`dsh-model-navigator-0.5.0.tgz`](https://github.com/EventHorizonXT/dsh-model-navigator/releases/download/v0.5.0/dsh-model-navigator-0.5.0.tgz) 到本地。
+1. 前往 [Releases](https://github.com/EventHorizonXT/dsh-model-navigator/releases) 下载安装包 [`dsh-model-navigator-26.12.17.tgz`](https://github.com/EventHorizonXT/dsh-model-navigator/releases/download/v26.12.17/dsh-model-navigator-26.12.17.tgz) 到本地。
 2. 打开 DeepSeek Harness Desktop，进入 **插件 → 添加插件**。
-3. 在 **包名或地址** 栏中填写下载文件的**本地绝对路径**（例如 `/Users/yourname/Downloads/dsh-model-navigator-0.5.0.tgz`），确认添加并启用。
+3. 在 **包名或地址** 栏中填写下载文件的**本地绝对路径**（例如 `/Users/yourname/Downloads/dsh-model-navigator-26.12.17.tgz`），确认添加并启用。
 
 ### 方式二：通过本地源码安装
 

@@ -1,6 +1,6 @@
-# v0.5.0 验证记录
+# v26.12.17 验证记录
 
-验证日期：2026-12-15。目标宿主 DeepSeek Harness Desktop `0.3.0-rc.2`（macOS）。本记录严格区分以下三类已执行核验（离线自动化测试、真实宿主模块隔离接入验证、确定性打包与解包核验）与尚未执行的桌面实机核验清单。
+验证日期：2026-12-17（初轮 0.3.0-rc.2 适配验证于 2026-12-15 完成，2026-12-17 补充 `0.3.0-rc.3` 差异核对、双版本接入复测与桌面试用结果）。目标宿主 DeepSeek Harness Desktop `^0.3.0-rc.2`（macOS）。本记录严格区分以下四部分：离线自动化测试、真实宿主模块隔离接入验证、确定性打包与解包核验，以及桌面实机试用与未逐项记录的细项清单。
 
 ## 1. 离线自动化测试（`npm run check`）
 
@@ -13,10 +13,11 @@
   - `options` / `pane` 子槽位统一桥接、`hooks` / `keyedHooks` 稳定选择与 bailout、按会话 `binding` 换代缓存与有界内存上限、原型键防御（`__proto__` / `constructor` / `prototype`）、`SlotEntryBoundary` 稳定 key 错误隔离、详情页键盘/焦点/`dismiss` 同步还焦点/`reportFailure`/`onBlur`/`onMouseDown` 与 locale revision 驱动的 `t` 刷新。
 - 覆盖边界：离线 harness 仍为模拟 React，真实浏览器排版、CSS Anchor 避让、毛玻璃材质合成与原生焦点行为以实机为准。
 
-## 2. 真实 `0.3.0-rc.2` 宿主模块隔离接入验证（`tools/verify-host.mjs`）
+## 2. 真实 `0.3.0-rc.2` 与 `0.3.0-rc.3` 宿主模块隔离接入验证（`tools/verify-host.mjs`）
 
-- 对象：本机 `/Applications/DeepSeek Harness.app` `app.asar` 解出的真实 `0.3.0-rc.2` 宿主模块（`@deepseek-ai/dsh-client-ui-model-selection@0.3.0-rc.2`、`@deepseek-ai/dsh-client-ui-slots@0.3.0-rc.2` 与 `@deepseek-ai/cordis`），在隔离 Node VM 中运行。
-- 结果：**6 段 `PASS` 全部通过**：
+- 对象：分别从本机 `/Applications/DeepSeek Harness.app` `app.asar` 解出的真实 `0.3.0-rc.2`（`cordis@4.2.0`）与 `0.3.0-rc.3`（`cordis@4.2.1`）宿主模块（`@deepseek-ai/dsh-client-ui-model-selection`、`@deepseek-ai/dsh-client-ui-slots`、`@deepseek-ai/cordis` 等），在隔离 Node VM 中运行。
+- 版本差异核对：对比 `0.3.0-rc.2` 与 `0.3.0-rc.3` 的 7 个客户端 UI 核心包（`model-selection`、`slots`、`agent-team`、`renderer`、`primitives`、`conversation`、`responsive`），其 `lib/client.js` 逐字节完全一致。
+- 结果：**`0.3.0-rc.2` 与 `0.3.0-rc.3` 两个版本均全部 6 段 `PASS` 通过**：
   1. **插件模块注册与 `meta.stylesheets`**：验证 9 项宿主服务 `inject` 完整声明，`meta.stylesheets["src/client/model-navigator.css"]` 导出包含 `.dsmn_trigger`、`--dsh-model-anchor` 与 `:not([data-menu-material])` 的非空 CSS；
   2. **`0.3.0-rc.2` 目录语义**：后台刷新保留 `groups` 与 `current`、选择失败写入 `code: message` 错误串、逐供应商 `failures` 透传、`load()` 清除选择错误；
   3. **三子槽位桥接（`label` / `options` / `pane`）**：仅由官方入口声明子槽位，导航器占座期间可见注册项的 `component`/`locale`/`module`/`options`/`inject`，注册与注销均触发微任务批量订阅通知且版本号严格递增；
@@ -28,13 +29,13 @@
 ## 3. 确定性打包与解包核验（`npm run package`）
 
 - `tools/package-tgz.mjs` 在打包阶段校验 `package.json` 的 `exports` 目标文件（含 `./icon` 指向的 `icon.svg`）及 `meta` / `icon` / `dsh` 字段一致性。
-- 产出 `dist/dsh-model-navigator-0.5.0.tgz`、`dist/dsh-model-navigator.tgz` 与 `dist/SHA256SUMS`，连续两次执行 `npm run package` 产出完全一致的 SHA-256（确定性构建）。
+- 产出 `dist/dsh-model-navigator-26.12.17.tgz`、`dist/dsh-model-navigator.tgz` 与 `dist/SHA256SUMS`，连续两次执行 `npm run package` 产出完全一致的 SHA-256（确定性构建）。
 - 在 `dist/` 下执行 `shasum -a 256 -c SHA256SUMS` 校验两份安装包均通过。
-- 将 `dist/dsh-model-navigator-0.5.0.tgz` 解压至独立临时目录核查：包内不存在测试探针 `lib/client.with-embeds.js`，`lib/client.js` 不含 `__DSH_MODEL_NAVIGATOR_CORE__`，且在解包后的 `package/` 目录运行 `npm run check` 208 项全部通过。
+- 将 `dist/dsh-model-navigator-26.12.17.tgz` 解压至独立临时目录核查：包内不存在 `docs/superpowers/` 或测试探针 `lib/client.with-embeds.js`，`lib/client.js` 不含 `__DSH_MODEL_NAVIGATOR_CORE__`，且在解包后的 `package/` 目录运行 `npm run check` 208 项全部通过。
 
-## 4. 待维护者桌面实机核验清单（尚未在 Desktop `0.3.0-rc.2` 实机执行）
+## 4. 桌面实机试用与细项核验说明
 
-以下项目**尚未在 DeepSeek Harness Desktop `0.3.0-rc.2` 实机执行**，需维护者在桌面环境中逐项核验：
+2026-12-17 维护者在本机 DeepSeek Harness Desktop `0.3.0-rc.3`（macOS）通过官方 `dsh plugin --profile desktop` 安装本版本预构建包并试用后确认可用、可以发布；未在 Windows 实机测试。下列细项未逐条单独记录验收日志：
 
 - [ ] 内置 Agent Teams 开关（根菜单 `options` 槽位）与详情页（`pane` 槽位切换、说明文字可选中、禁用确认弹窗前焦点同步归还触发器、`Escape` / `Shift+Tab` / `Tab` 键盘流）；
 - [ ] CSS Anchor Positioning 浮层定位（正常尺寸、页面缩放、窗口边缘避让与标题栏 `--dsh-frame-overlay-top` 避让）；
@@ -42,7 +43,7 @@
 - [ ] 窄窗口下输入栏控制行紧凑图标折叠（`.dsmn_trigger` `max-width: 360px` 测算生效）；
 - [ ] 可续聊子代理会话正常显示并切换模型、非可续聊子代理静默隐藏；
 - [ ] 目录内建 `model.badge` 渲染（触发器角标在前、菜单/行角标在后）及 DeepSeek 路由隐藏非默认 `off` 档位；
-- [ ] 插件在 `0.3.0-rc.2` 启动审计下正常加载（保留 `immediately: true`），官方 `MenuSurface` / `Tag` 生效未退回原生元素，且 `window.__DSMN_DIAG__.styles.mode === "meta"`。
+- [ ] 插件在 `0.3.0-rc.2+` 启动审计下正常加载（保留 `immediately: true`），官方 `MenuSurface` / `Tag` 生效未退回原生元素，且 `window.__DSMN_DIAG__.styles.mode === "meta"`。
 
 # v0.4.0 验证记录
 

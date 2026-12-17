@@ -1,6 +1,6 @@
 # 接入与兼容性
 
-核对日期：2026-12-15。插件 0.5.0；目标宿主 DeepSeek Harness Desktop `^0.3.0-rc.2`（已基于本机 `0.3.0-rc.2` 宿主模块完成 6 项隔离接入验证，桌面实机核验尚未执行；`0.2.x` 宿主请停留在 `v0.4.0`）。
+核对日期：2026-12-17。插件 26.12.17；目标宿主 DeepSeek Harness Desktop `^0.3.0-rc.2`（已基于本机 `0.3.0-rc.2` 与 `0.3.0-rc.3` 宿主模块完成 6 项隔离接入验证，并由维护者在 `0.3.0-rc.3`（macOS）安装试用确认可用；`0.2.x` 宿主请停留在 `v0.4.0`）。
 
 ## 模型入口
 
@@ -30,9 +30,9 @@
 
 ## 验证边界
 
-208 项离线自动化测试覆盖打包产物与纯逻辑交互；`tools/verify-host.mjs` 在隔离 VM 中执行本机 `app.asar` 解出的真实 `0.3.0-rc.2` Cordis、SlotCore（`dsh-client-ui-slots/lib/client.js`）、ModelDirectory 与 ModelDirectoryResolver，覆盖插件注册与 `meta.stylesheets`、目录语义、`label`/`options`/`pane` 三子槽位桥接、单入口/开关/Codex 入口先后注册冲突/崩溃回退/卸载、真实 Cordis 激活门禁、冷目录恢复、普通/可续聊/不可续聊子代理路由与零监听泄漏（6 段全部通过）。该验证模拟传输层与 snapshot store 通知边界，不能替代桌面点击和真实后端验收。
+208 项离线自动化测试覆盖打包产物与纯逻辑交互；`tools/verify-host.mjs` 在隔离 VM 中分别执行本机 `app.asar` 解出的真实 `0.3.0-rc.2`（`cordis 4.2.0`）与 `0.3.0-rc.3`（`cordis 4.2.1`）Cordis、SlotCore（`dsh-client-ui-slots/lib/client.js`）、ModelDirectory 与 ModelDirectoryResolver，覆盖插件注册与 `meta.stylesheets`、目录语义、`label`/`options`/`pane` 三子槽位桥接、单入口/开关/Codex 入口先后注册冲突/崩溃回退/卸载、真实 Cordis 激活门禁、冷目录恢复、普通/可续聊/不可续聊子代理路由与零监听泄漏（两版本 6 段均全部通过）。该验证模拟传输层与 snapshot store 通知边界，不能替代桌面点击和真实后端验收。
 
-Desktop `0.3.0-rc.2` 实机核验（内置 Agent Teams 开关与详情页、CSS Anchor Positioning、macOS 标题栏拖动排除与官方 `MenuSurface` 材质、窄窗折叠、可续聊子代理、内建 `model.badge` 与 DeepSeek `off` 过滤）、浅色主题、超大目录性能、输入法组合输入和所有供应商的真实调用均尚未在 `0.3.0-rc.2` 上实机验收；不以离线单测或隔离接入验证通过宣称已完成实机验收或“全面领先”。
+2026-12-17 维护者在本机 DeepSeek Harness Desktop `0.3.0-rc.3`（macOS）安装试用后确认可用并可发布；细项清单（内置 Agent Teams 开关与详情页、CSS Anchor Positioning、macOS 标题栏拖动排除与官方 `MenuSurface` 材质、窄窗折叠、可续聊子代理、内建 `model.badge` 与 DeepSeek `off` 过滤）、浅色主题、超大目录性能、输入法组合输入、所有供应商的真实调用及 Windows 平台未逐项记录验收日志；不以离线单测或隔离接入验证通过宣称“全面领先”。
 
 ## 0.2.1 消失回归
 
@@ -72,13 +72,13 @@ Codex Subscription 对所有根会话注册 priority -10 的模型入口，非�
 
 标签子槽位的处理：导航器不声明 children，而是用 `ctx.slots` 的 SlotCore 读接口（`entriesOfSlot / subscribe / getVersion`）取该槽位的胜出项，再按官方渲染器的 props 顺序渲染：
 
-1. `entry.inject(sessionId)` 的结果，去掉 `hooks / keyedHooks`（0.5.0 已支持，见下节）；
+1. `entry.inject(sessionId)` 的结果，去掉 `hooks / keyedHooks`（26.12.17 已支持，见下节）；
 2. owner props：`provider { id, name }`、宿主原始 `model`、`placement`（`trigger / menu / option`）、`selected`、`sessionId`；
 3. `t = locale.bind(entry.locale)`。
 
-外层仍是官方同形的 `<span data-provider-id data-model-id>`，只靠 CSS 属性选择器定制的标签插件同样生效。宿主专有的 hooks 源无法复刻（0.5.0 已支持，见下节）；依赖它的标签组件会被错误边界接住，退回纯文本模型名，并记入 `window.__DSMN_DIAG__.label`。如果宿主的 `ctx.slots` 不提供这组读接口，`label.api` 为 `false`，界面显示纯文本。
+外层仍是官方同形的 `<span data-provider-id data-model-id>`，只靠 CSS 属性选择器定制的标签插件同样生效。宿主专有的 hooks 源无法复刻（26.12.17 已支持，见下节）；依赖它的标签组件会被错误边界接住，退回纯文本模型名，并记入 `window.__DSMN_DIAG__.label`。如果宿主的 `ctx.slots` 不提供这组读接口，`label.api` 为 `false`，界面显示纯文本。
 
-## 0.5.0 宿主 0.3.0-rc.2 适配
+## 26.12.17 宿主 0.3.0-rc.2+ 适配
 
 ### 版本门禁与客户端服务依赖
 

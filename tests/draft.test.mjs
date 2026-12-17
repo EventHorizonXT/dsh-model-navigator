@@ -134,7 +134,7 @@ test("preferredEffort：记住的档位仍在就沿用，否则回到模型默�
   assert.equal(preferredEffort(null, "low"), undefined);
 });
 
-test("0.5.0：DeepSeek 路由隐藏非默认 off 档位，defaultEffort 为 off 或其他供应商时保留", () => {
+test("26.12.17：DeepSeek 路由隐藏非默认 off 档位，defaultEffort 为 off 或其他供应商时保留", () => {
   assert.equal(hidesOffEffort("deepseek-account"), true);
   assert.equal(hidesOffEffort("deepseek-official"), true);
   assert.equal(hidesOffEffort("openai"), false);
@@ -202,7 +202,7 @@ test("0.5.0：DeepSeek 路由隐藏非默认 off 档位，defaultEffort 为 off 
   assert.equal(preferredEffort(withDefaultHigh, "off", "openai"), "off");
 });
 
-test("0.5.0：effortChoices 安全跳过非法 effort 条目不抛错", () => {
+test("26.12.17：effortChoices 安全跳过非法 effort 条目不抛错", () => {
   const malformed = {
     efforts: [null, undefined, {}, { id: "" }, { id: 123 }, { id: "off", name: "关闭" }, { id: "high", name: "高" }],
     defaultEffort: "high"

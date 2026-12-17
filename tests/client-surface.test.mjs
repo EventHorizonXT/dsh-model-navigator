@@ -2592,7 +2592,7 @@ test("0.3.3 回归：搜索清除按钮有自己的无障碍名称，不再借�
   assert.equal(findElement(f.draw(), n => n.props.className === "dsmn_searchClear"), null);
 });
 
-test("0.5.0：CSS Anchor Positioning 替代 JS 定位，材质隔离、窗口拖动排除与首帧可见", () => {
+test("26.12.17：CSS Anchor Positioning 替代 JS 定位，材质隔离、窗口拖动排除与首帧可见", () => {
   const f = navigatorFixture();
   const tree = f.open();
   const trigger = findElement(tree, (n) => n.props.className === "dsmn_trigger");
@@ -2744,7 +2744,7 @@ test("0.3.3：星标与 › 不进方向键序列，↓ 在模型之间移动", 
   assert.equal(focused[focused.length - 1], models[1].node, "↓ 落到下一个模型行而不是第一行的星标");
 });
 
-test("0.5.0：不可寻址时打开直接进模型页并在首帧聚焦搜索框；↑/↓ 只移动高亮，Enter 选择", () => {
+test("26.12.17：不可寻址时打开直接进模型页并在首帧聚焦搜索框；↑/↓ 只移动高亮，Enter 选择", () => {
   const f = navigatorFixture({ directory: staticDirectory(searchable({ ...SNAPSHOT, current: null })) });
   f.document.body = { tagName: "BODY" };
   f.expandProviders("deepseek-account", "vendor-b");
@@ -3254,7 +3254,7 @@ test("0.2.1：选择失败把目录置为 error 时，只报「选择失败」�
   assert.equal(calls, 2, "失败后无需等目录事件即可再次提交");
 });
 
-test("0.5.0：inject 声明 0.3.0-rc.2 完整服务依赖，冷启动可访问 remote.models / remote.subagents", () => {
+test("26.12.17：inject 声明 0.3.0-rc.2 完整服务依赖，冷启动可访问 remote.models / remote.subagents", () => {
   const { exports } = loadBundle(CLIENT);
   for (const dep of ["slots", "sessions", "modelDirectories", "locale", "remote", "remote.session", "remote.models", "remote.subagents", "uiResponsive"]) {
     assert.ok(exports.inject.includes(dep), `inject 必须声明 ${dep}`);
@@ -3296,7 +3296,7 @@ test("0.5.0：inject 声明 0.3.0-rc.2 完整服务依赖，冷启动可访问 r
   assert.match(String(blockedSubagents.lastError), /remote\.subagents/);
 });
 
-test("0.5.0：可续聊子代理（mode=continuable）可解析目录并切换模型，其余子代理继续静默跳过", async () => {
+test("26.12.17：可续聊子代理（mode=continuable）可解析目录并切换模型，其余子代理继续静默跳过", async () => {
   const { exports, render, window } = loadBundle(CLIENT);
   let currentAddress = { mode: "continuable", parentSessionId: "root" };
   let directoryForCalls = 0;
@@ -3341,7 +3341,7 @@ test("0.5.0：可续聊子代理（mode=continuable）可解析目录并切换�
   }
 });
 
-test("0.5.0：resolve() 多次调用在目录失败与子代理状态之间切换时正确清理与恢复", async () => {
+test("26.12.17：resolve() 多次调用在目录失败与子代理状态之间切换时正确清理与恢复", async () => {
   const { exports, window } = loadBundle(CLIENT);
   let currentAddress = undefined;
   let shouldThrow = true;
@@ -3387,7 +3387,7 @@ test("0.5.0：resolve() 多次调用在目录失败与子代理状态之间切�
   assert.equal(selectCalls.length, 1);
 });
 
-test("0.5.0：优先加载 @deepseek-ai/dsh-client-ui-primitives/client，缺失或无效导出时回退包根与原生元素", () => {
+test("26.12.17：优先加载 @deepseek-ai/dsh-client-ui-primitives/client，缺失或无效导出时回退包根与原生元素", () => {
   // 1) /client 命中时直接使用（含 null-prototype ESM namespace 形状），且不再 require 包根
   const harness = makeHarness();
   const esmClient = Object.create(null);
@@ -3437,7 +3437,7 @@ test("0.5.0：优先加载 @deepseek-ai/dsh-client-ui-primitives/client，缺失
   assert.equal(nativeMenu.props["data-atom"], undefined);
 });
 
-test("0.5.0：优先使用宿主标准 prop useDocumentPortal，缺失或返回空时回退 ReactDOM.createPortal", () => {
+test("26.12.17：优先使用宿主标准 prop useDocumentPortal，缺失或返回空时回退 ReactDOM.createPortal", () => {
   // 1) useDocumentPortal 返回有效组件时优先使用，且不调用 ReactDOM.createPortal
   const harness = makeHarness();
   harness.document.body = { tagName: "BODY" };
@@ -3480,7 +3480,7 @@ test("0.5.0：优先使用宿主标准 prop useDocumentPortal，缺失或返回�
   assert.equal(fallback.window.__DSMN_DIAG__.dom.mode, "portal");
 });
 
-test("0.5.0：useMobile() 为 true 时进入模型页不自动聚焦搜索框", () => {
+test("26.12.17：useMobile() 为 true 时进入模型页不自动聚焦搜索框", () => {
   // 1) 当前模型在目录中：进入模型页聚焦已勾选行（DeepSeek Chat，第 2 项），而不是搜索框
   const checkedLog = [];
   const checkedSnapshot = searchable({ ...SNAPSHOT, current: { provider: "deepseek-account", model: "deepseek-chat" } });
@@ -3517,7 +3517,7 @@ test("0.5.0：useMobile() 为 true 时进入模型页不自动聚焦搜索框", 
   assert.equal(focused[focused.length - 1], getFirstItems()[0].node);
 });
 
-test("0.5.0：打开菜单同时监听 pointerdown 与 mousedown 处理外部点击，关闭后全部释放", () => {
+test("26.12.17：打开菜单同时监听 pointerdown 与 mousedown 处理外部点击，关闭后全部释放", () => {
   const f = navigatorFixture();
   const tree = f.open();
   assert.equal(f.document.countOf("pointerdown"), 1);
@@ -3536,7 +3536,7 @@ test("0.5.0：打开菜单同时监听 pointerdown 与 mousedown 处理外部点
   assert.equal(f.document.countOf("mousedown"), 0, "关闭后必须释放 mousedown 监听");
 });
 
-test("0.5.0：meta.stylesheets 导出不会向 window 泄漏全局变量", () => {
+test("26.12.17：meta.stylesheets 导出不会向 window 泄漏全局变量", () => {
   const code = fs.readFileSync(CLIENT, "utf8");
   const loadCalls = [];
   const nativeCSS = { supports: () => true };
@@ -3562,7 +3562,7 @@ test("0.5.0：meta.stylesheets 导出不会向 window 泄漏全局变量", () =>
   assert.equal(sandbox.CSS, nativeCSS, "不得覆盖原生 window.CSS");
 });
 
-test("0.5.0：ComposerEntry 透传 standardProps 保留 sessionId 与宿主标准 hooks，剔除 children 与插件私有字段", () => {
+test("26.12.17：ComposerEntry 透传 standardProps 保留 sessionId 与宿主标准 hooks，剔除 children 与插件私有字段", () => {
   const harness = makeHarness();
   let capturedView = null;
   const origCreateElement = harness.React.createElement;
@@ -3613,7 +3613,7 @@ test("0.5.0：ComposerEntry 透传 standardProps 保留 sessionId 与宿主标�
   }
 });
 
-test("0.5.0：useDocumentPortal 与 useMobile 异常及非法返回值安全降级（$$typeof 校验 + DIAG.dom.portalError 同步）", () => {
+test("26.12.17：useDocumentPortal 与 useMobile 异常及非法返回值安全降级（$$typeof 校验 + DIAG.dom.portalError 同步）", () => {
   // 1) useDocumentPortal 抛错时，有 ReactDOM 回退到 portal 并记录 portalError；随后正常回退清空 portalError
   const h1 = makeHarness();
   h1.document.body = { tagName: "BODY" };
@@ -3702,7 +3702,7 @@ test("0.5.0：useDocumentPortal 与 useMobile 异常及非法返回值安全降�
   assert.deepEqual(log, ["search"], "useMobile 抛错降级为 false 后应按桌面端聚焦搜索框");
 });
 
-test("0.5.0：DIAG.dom 关闭复位、仅 useDocumentPortal 时 portalAvailable 为 true 及识别 data-document-portal", () => {
+test("26.12.17：DIAG.dom 关闭复位、仅 useDocumentPortal 时 portalAvailable 为 true 及识别 data-document-portal", () => {
   const harness = makeHarness();
   const FakeDocPortal = ({ children }) => harness.React.createElement("div", { "data-document-portal": "" }, children);
   const portalHost = {
@@ -3734,7 +3734,7 @@ test("0.5.0：DIAG.dom 关闭复位、仅 useDocumentPortal 时 portalAvailable 
   assert.equal(menuRef.current, null, "placeMenu 应在菜单关闭时清理旧 menuRef.current");
 });
 
-test("0.5.0：CSS anchor 名清洗 React 19 «r0» / React 18 :r0:，无 useId 或清洗为空时按实例递增且无双重前缀", () => {
+test("26.12.17：CSS anchor 名清洗 React 19 «r0» / React 18 :r0:，无 useId 或清洗为空时按实例递增且无双重前缀", () => {
   const anchorOf = (useIdImpl, sessionId = "session-1") => {
     const harness = makeHarness();
     if (useIdImpl !== undefined) harness.React.useId = useIdImpl;
@@ -3857,7 +3857,7 @@ const findModelRowById = (tree, id) => findElement(
   (n) => n.props["data-depth"] === "3" && findElement(n, (c) => c.props["data-model-id"] === id) !== null,
 );
 
-test("0.5.0：无标签插件时渲染目录内建 model.badge（触发器在前、菜单与模型行在后），无 Tag 回退 span", () => {
+test("26.12.17：无标签插件时渲染目录内建 model.badge（触发器在前、菜单与模型行在后），无 Tag 回退 span", () => {
   const snapshot = makeBadgedSnapshot();
   const resolveCalls = [];
   const withTag = navigatorFixture(
@@ -3946,7 +3946,7 @@ test("0.5.0：无标签插件时渲染目录内建 model.badge（触发器在前
   }
 });
 
-test("0.5.0：model.badge 多语言解析与 ctx.locale.resolveText 异常/空值回退", () => {
+test("26.12.17：model.badge 多语言解析与 ctx.locale.resolveText 异常/空值回退", () => {
   const snapshot = makeBadgedSnapshot();
 
   // 1) 无 ctx.locale.resolveText 时 fallbackResolveText 解析 { zh:"   ", en:"Beta" } 与 { ja:"高速" }
@@ -3997,7 +3997,7 @@ test("0.5.0：model.badge 多语言解析与 ctx.locale.resolveText 异常/空�
   assert.equal(textOf(findElement(throwingProp.trigger(), (n) => n.props.className === "dsmn_badge")), "限免");
 });
 
-test("0.5.0：label 槽位优先于目录内建 model.badge，标签组件崩溃时回退到带 badge 的默认展示", () => {
+test("26.12.17：label 槽位优先于目录内建 model.badge，标签组件崩溃时回退到带 badge 的默认展示", () => {
   const snapshot = makeBadgedSnapshot();
   const seenProps = [];
   const labelHarness = makeTagHarness();
@@ -4090,7 +4090,7 @@ function makeDeepSeekEffortSnapshot(current = { provider: "deepseek-account", mo
   };
 }
 
-test("0.5.0：DeepSeek 路由思维强度页隐藏非默认 off，触发器仍如实显示宿主当前 off；非 DeepSeek 与默认 off 保留", () => {
+test("26.12.17：DeepSeek 路由思维强度页隐藏非默认 off，触发器仍如实显示宿主当前 off；非 DeepSeek 与默认 off 保留", () => {
   // 1) deepseek-account 当前档位是宿主已有 off：触发器与根层仍如实显示「关闭」，思维强度页仅列 ["低", "高"]
   const fAccount = navigatorFixture({ directory: staticDirectory(makeDeepSeekEffortSnapshot()) });
   assert.equal(textOf(findElement(fAccount.trigger(), (n) => n.props.className === "dsmn_triggerEffort")), "关闭", "触发器必须如实显示宿主当前 off");
@@ -4138,7 +4138,7 @@ test("0.5.0：DeepSeek 路由思维强度页隐藏非默认 off，触发器仍�
   assert.equal(fVendorTwo.selectCalls.length, 0);
 });
 
-test("0.5.0：DeepSeek 过滤 off 后的单档/零档交互、过期 effortByModel 回退与提交前校验", () => {
+test("26.12.17：DeepSeek 过滤 off 后的单档/零档交互、过期 effortByModel 回退与提交前校验", () => {
   // 1) 过滤后仅剩 1 档：点击模型直接提交；过滤后 0 档：不显示 › 按钮且作为当前模型时隐藏根层 cell（触发器仍显示「关闭」）
   const fSingle = navigatorFixture({
     directory: staticDirectory(makeDeepSeekEffortSnapshot({ provider: "deepseek-account", model: "deepseek-chat" })),
@@ -4206,7 +4206,7 @@ test("0.5.0：DeepSeek 过滤 off 后的单档/零档交互、过期 effortByMod
   assert.ok(findElement(fCommit.draw(), (n) => n.props.className === "dsmn_error" && textOf(n) === "effortUnavailable"));
 });
 
-test("0.5.0：currentEffortLabel 在畸形 efforts 与空/null reasoningEffort 下安全回退", () => {
+test("26.12.17：currentEffortLabel 在畸形 efforts 与空/null reasoningEffort 下安全回退", () => {
   const makeMalformedSnapshot = (reasoningEffort) => ({
     current: { provider: "deepseek-account", model: "deepseek-flash", reasoningEffort },
     routable: true,
@@ -4257,10 +4257,10 @@ test("0.5.0：currentEffortLabel 在畸形 efforts 与空/null reasoningEffort �
 });
 
 /* ================================================================== *
- * 0.5.0：统一子槽位桥接（label / options / pane）与详情页交互、键盘、焦点
+ * 26.12.17：统一子槽位桥接（label / options / pane）与详情页交互、键盘、焦点
  * ================================================================== */
 
-test("0.5.0：options 与 pane 子槽位桥接支持 Agent Teams 形态（排序、标准 props、data-plugin、openPane/reportFailure/dismiss）", () => {
+test("26.12.17：options 与 pane 子槽位桥接支持 Agent Teams 形态（排序、标准 props、data-plugin、openPane/reportFailure/dismiss）", () => {
   const harness = makeHarness();
   const renderedToasts = [];
   harness.PrimitivesClient = {
@@ -4406,7 +4406,7 @@ test("0.5.0：options 与 pane 子槽位桥接支持 Agent Teams 形态（排序
   assert.equal(f.window.__DSMN_DIAG__.childSlots.pane.activeKey, null, "关闭后 pane.activeKey 必须复位为 null");
 });
 
-test("0.5.0：detail 页键盘与焦点（自动聚焦菜单容器、Escape/Shift+Tab 返回并聚焦 data-model-menu-pane、Tab 关闭、条目卸载退回 root、detail 页文字可选中）", async () => {
+test("26.12.17：detail 页键盘与焦点（自动聚焦菜单容器、Escape/Shift+Tab 返回并聚焦 data-model-menu-pane、Tab 关闭、条目卸载退回 root、detail 页文字可选中）", async () => {
   const harness = makeHarness();
   const paneEntries = [{
     component: () => harness.React.createElement("div", { className: "pane-body" }, "detail prose"),
@@ -4558,7 +4558,7 @@ test("0.5.0：detail 页键盘与焦点（自动聚焦菜单容器、Escape/Shif
   assert.deepEqual(log, ["team-btn"], "卸载退回 root 后也应恢复焦点");
 });
 
-test("0.5.0：子槽位 entry.inject 的 hooks 与 keyedHooks 自动绑定为 selector hook，且不透传原始键", () => {
+test("26.12.17：子槽位 entry.inject 的 hooks 与 keyedHooks 自动绑定为 selector hook，且不透传原始键", () => {
   const harness = makeHarness();
   let counterSubscribed = 0;
   const counterSource = {
@@ -4659,7 +4659,7 @@ test("0.5.0：子槽位 entry.inject 的 hooks 与 keyedHooks 自动绑定为 se
   assert.notEqual(observed[2].stableSlice, first.stableSlice);
 });
 
-test("0.5.0：options 与 pane 条目抛错由独立错误边界隔离为 data-slot-error，不影响主菜单与兄弟条目", () => {
+test("26.12.17：options 与 pane 条目抛错由独立错误边界隔离为 data-slot-error，不影响主菜单与兄弟条目", () => {
   const harness = makeHarness();
   const GoodOption = (p) => harness.React.createElement("div", null,
     harness.React.createElement("button", {
@@ -4729,7 +4729,7 @@ test("0.5.0：options 与 pane 条目抛错由独立错误边界隔离为 data-s
   assert.equal(paneOf(f.draw()), "root", "pane inject 崩溃后按 Escape 仍必须可返回 root");
 });
 
-test("0.5.0：根层方向键可遍历插件 options 菜单项，locale revision 变化时子条目拿到新 t 引用与新文案", () => {
+test("26.12.17：根层方向键可遍历插件 options 菜单项，locale revision 变化时子条目拿到新 t 引用与新文案", () => {
   const harness = makeHarness();
   let lang = "zh";
   let localeRev = 0;
@@ -4810,7 +4810,7 @@ test("0.5.0：根层方向键可遍历插件 options 菜单项，locale revision
   assert.notEqual(seenT[0], seenT[seenT.length - 1], "locale revision 变化后子条目应拿到新函数引用的 t");
 });
 
-test("0.5.0：detail 页 onBlur 契约与返回 root 时缺失/禁用目标按钮的焦点回退", () => {
+test("26.12.17：detail 页 onBlur 契约与返回 root 时缺失/禁用目标按钮的焦点回退", () => {
   const harness = makeHarness();
   const ctxOptions = {
     optionEntries: [{
@@ -4903,7 +4903,7 @@ test("0.5.0：detail 页 onBlur 契约与返回 root 时缺失/禁用目标按�
   assert.deepEqual(log, ["trigger"], "匹配的 data-model-menu-pane 按钮被禁用时应回退聚焦触发器");
 });
 
-test("0.5.0：locked 与提交中 busy 态透传至 options/pane，props 合并优先级与 entry.inject 按 (entry×sessionId) 缓存", () => {
+test("26.12.17：locked 与提交中 busy 态透传至 options/pane，props 合并优先级与 entry.inject 按 (entry×sessionId) 缓存", () => {
   // 1) locked: true 与 busy: true（status=selecting / pending）均使 options 与 pane 收到 locked === true
   const harness = makeHarness();
   let liveSnapshot = SNAPSHOT;
@@ -5045,7 +5045,7 @@ test("0.5.0：locked 与提交中 busy 态透传至 options/pane，props 合并�
   assert.equal(capturedPlain.at(-1).fromInjectOnly, "inject:session-regression");
 });
 
-test("0.5.0：label 崩溃回退不落入崩溃插件的 data-plugin 作用域，正常态保留 data-plugin 与 data-slot 锚点", () => {
+test("26.12.17：label 崩溃回退不落入崩溃插件的 data-plugin 作用域，正常态保留 data-plugin 与 data-slot 锚点", () => {
   const snapshot = makeBadgedSnapshot();
 
   // 1) 正常态：.dsmn_label 内部包 <span data-plugin="@third-party/label" data-slot="conversation.input.model.label" style={{display:"contents"}}>
@@ -5122,7 +5122,7 @@ test("0.5.0：label 崩溃回退不落入崩溃插件的 data-plugin 作用域�
   assert.ok(injectCrashFixture.window.__DSMN_DIAG__.label.fallbacks >= 1);
 });
 
-test("0.5.0：bindObservableHook / bindKeyedObservableHook 支持 React 19 稳定快照、selector bailout、跨 key 隔离缓存与 NaN/-0 语义", () => {
+test("26.12.17：bindObservableHook / bindKeyedObservableHook 支持 React 19 稳定快照、selector bailout、跨 key 隔离缓存与 NaN/-0 语义", () => {
   const harness = makeHarness();
   const counterListeners = [];
   const counterSource = {
@@ -5253,7 +5253,7 @@ test("0.5.0：bindObservableHook / bindKeyedObservableHook 支持 React 19 稳�
   assert.equal(observed.at(-1).keyedVal.id, "k1");
 });
 
-test("0.5.0：无关兄弟插件增删不卸载健康插件或重演已崩溃兄弟，且异常 version/revision(NaN) 安全降级", () => {
+test("26.12.17：无关兄弟插件增删不卸载健康插件或重演已崩溃兄弟，且异常 version/revision(NaN) 安全降级", () => {
   const harness = makeHarness();
   let optionMounts = 0;
   let paneMounts = 0;
@@ -5364,7 +5364,7 @@ test("0.5.0：无关兄弟插件增删不卸载健康插件或重演已崩溃兄
   assert.doesNotThrow(() => fBadMeta.open());
 });
 
-test("0.5.0：同 sessionId 更换新 binding 时刷新 entry.inject 与错误边界；无 binding 时 byId 缓存按上限淘汰", () => {
+test("26.12.17：同 sessionId 更换新 binding 时刷新 entry.inject 与错误边界；无 binding 时 byId 缓存按上限淘汰", () => {
   // 1) 同 sessionId 更换新 binding 对象：重新调用 entry.inject 且重置崩溃错误边界
   const harness = makeHarness();
   let currentBinding = { gen: 1 };
@@ -5449,7 +5449,7 @@ test("0.5.0：同 sessionId 更换新 binding 时刷新 entry.inject 与错误�
   assert.equal(seenSessions.length, totalAfterFill + 1, "超过 32 条上限的最旧会话必须已被淘汰并重新 inject");
 });
 
-test("0.5.0：子槽位 props 复制过滤 __proto__/constructor/prototype 危险键，并安全隔离 throwing getter", () => {
+test("26.12.17：子槽位 props 复制过滤 __proto__/constructor/prototype 危险键，并安全隔离 throwing getter", () => {
   const harness = makeHarness();
   const seenOptionProps = [];
   const seenLabelProps = [];
@@ -5548,7 +5548,7 @@ test("0.5.0：子槽位 props 复制过滤 __proto__/constructor/prototype 危�
   assert.equal(f.window.__DSMN_DIAG__.childSlots.options.lastError, "getter boom");
 });
 
-test("0.5.0：openPane 非法/不存在入参安全无崩溃，含特殊字符的 detailPane.key 可正常恢复焦点", () => {
+test("26.12.17：openPane 非法/不存在入参安全无崩溃，含特殊字符的 detailPane.key 可正常恢复焦点", () => {
   const harness = makeHarness();
   const specialKey = 'team/"a\'[b]\\c';
   let capturedOpenPane = null;

@@ -1,20 +1,20 @@
 # 安装与更新
 
-宿主版本要求：DeepSeek Harness Desktop **`^0.3.0-rc.2`**（已在真实 `0.3.0-rc.2` 宿主模块上通过 6 项隔离接入验证，桌面实机核验待维护者执行；`0.2.x` 宿主请停留在 `v0.4.0`）。插件不额外配置供应商或凭据，沿用宿主目录。
+宿主版本要求：DeepSeek Harness Desktop **`^0.3.0-rc.2`**（已在真实 `0.3.0-rc.2` 与 `0.3.0-rc.3` 宿主模块上通过 6 项隔离接入验证，并由维护者在 `0.3.0-rc.3`（macOS）实机试用确认可用；`0.2.x` 宿主请停留在 `v0.4.0`）。插件不额外配置供应商或凭据，沿用宿主目录。
 
 ## 推荐：安装预构建包
 
-1. 打开 [v0.5.0 Release](https://github.com/EventHorizonXT/dsh-model-navigator/releases/tag/v0.5.0)。
-2. 下载 `dsh-model-navigator-0.5.0.tgz` 与 `SHA256SUMS`。Release 里的 `dsh-model-navigator.tgz` 是同一个包，只是文件名不带版本号，下载其中一个即可。
+1. 打开 [v26.12.17 Release](https://github.com/EventHorizonXT/dsh-model-navigator/releases/tag/v26.12.17)。
+2. 下载 `dsh-model-navigator-26.12.17.tgz` 与 `SHA256SUMS`。Release 里的 `dsh-model-navigator.tgz` 是同一个包，只是文件名不带版本号，下载其中一个即可。
 3. 可选：在下载目录运行 `shasum -a 256 -c --ignore-missing SHA256SUMS` 核对包。`SHA256SUMS` 同时列出两个文件名，`--ignore-missing` 会跳过没下载的那一个。
 4. 在 Desktop 的 **插件 → 添加插件** 的“包名或地址”栏填入下载文件的绝对路径进行安装；也可使用宿主工具：
 
    ```text
-   plugin_manager action: install_bundle target: /absolute/path/dsh-model-navigator-0.5.0.tgz
+   plugin_manager action: install_bundle target: /absolute/path/dsh-model-navigator-26.12.17.tgz
    ```
 
    `target` 使用下载文件的绝对路径。
-5. 确认插件页显示对应版本且已启用，输入框只显示一个模型按钮。v0.5.0 打开后是「模型 / 思维强度」两个 cell（以及通过子槽位注册的扩展选项，如内置 Agent Teams 开关），进入模型页可见搜索、收藏、最近使用和供应商分组。
+5. 确认插件页显示对应版本且已启用，输入框只显示一个模型按钮。v26.12.17 打开后是「模型 / 思维强度」两个 cell（以及通过子槽位注册的扩展选项，如内置 Agent Teams 开关），进入模型页可见搜索、收藏、最近使用和供应商分组。
 
 官方模型选择插件必须保持开启，以提供共享目录服务、`/model` 命令及模型菜单子槽位（`label` / `options` / `pane`）声明。本插件取代模型入口，不提供新的模型账户。
 

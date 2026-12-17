@@ -1,10 +1,10 @@
 # DSH Model Navigator
 
-[![Version](https://img.shields.io/badge/version-0.5.0-blue.svg)](https://github.com/EventHorizonXT/dsh-model-navigator/releases)
-[![Host](https://img.shields.io/badge/DeepSeek%20Harness-0.3.0--rc.2-0f172a.svg)](https://github.com/EventHorizonXT/dsh-model-navigator)
+[![Version](https://img.shields.io/badge/version-26.12.17-blue.svg)](https://github.com/EventHorizonXT/dsh-model-navigator/releases)
+[![Host](https://img.shields.io/badge/DeepSeek%20Harness-0.3.0--rc.3-0f172a.svg)](https://github.com/EventHorizonXT/dsh-model-navigator)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](./LICENSE)
 
-[简体中文](./README.md) · English · [Download Package (v0.5.0)](https://github.com/EventHorizonXT/dsh-model-navigator/releases/download/v0.5.0/dsh-model-navigator-0.5.0.tgz) · [Releases](https://github.com/EventHorizonXT/dsh-model-navigator/releases) · [Issues](https://github.com/EventHorizonXT/dsh-model-navigator/issues)
+[简体中文](./README.md) · English · [Download Package (v26.12.17)](https://github.com/EventHorizonXT/dsh-model-navigator/releases/download/v26.12.17/dsh-model-navigator-26.12.17.tgz) · [Releases](https://github.com/EventHorizonXT/dsh-model-navigator/releases) · [Issues](https://github.com/EventHorizonXT/dsh-model-navigator/issues)
 
 **DSH Model Navigator** is an enhanced model picker plugin for **DeepSeek Harness Desktop**. It replaces the model selector in the chat input bar while reusing your configured providers, accounts, and model catalog—bringing cross-provider search, favorites, model family grouping, thinking effort selection, and a one-click fallback to the previous picker.
 
@@ -32,15 +32,15 @@
 
 | Item | Details |
 | :--- | :--- |
-| **Plugin Version** | `0.5.0` |
-| **Host Version Requirement** | DeepSeek Harness Desktop `^0.3.0-rc.2` (6 integration checks passed against real `0.3.0-rc.2` host modules, pending on-device verification; `0.2.x` hosts should stay on `v0.4.0`) |
+| **Plugin Version** | `26.12.17` |
+| **Host Version Requirement** | DeepSeek Harness Desktop `^0.3.0-rc.2` (6 integration checks passed against real `0.3.0-rc.2` and `0.3.0-rc.3` host modules, tried on device on `0.3.0-rc.3` macOS; `0.2.x` hosts should stay on `v0.4.0`) |
 | **Prerequisite** | **Keep the official model selector plugin enabled** (it provides the shared catalog service, `/model` command, and model child slot declarations) |
 
 ### Option 1: Install from Release Package (Recommended)
 
-1. Download [`dsh-model-navigator-0.5.0.tgz`](https://github.com/EventHorizonXT/dsh-model-navigator/releases/download/v0.5.0/dsh-model-navigator-0.5.0.tgz) from [Releases](https://github.com/EventHorizonXT/dsh-model-navigator/releases).
+1. Download [`dsh-model-navigator-26.12.17.tgz`](https://github.com/EventHorizonXT/dsh-model-navigator/releases/download/v26.12.17/dsh-model-navigator-26.12.17.tgz) from [Releases](https://github.com/EventHorizonXT/dsh-model-navigator/releases).
 2. In DeepSeek Harness Desktop, go to **Plugins → Add Plugin** (`插件 → 添加插件`).
-3. In the **Package Name or Address** (`包名或地址`) field, enter the **full local absolute path** to the downloaded `.tgz` file (for example, `/Users/yourname/Downloads/dsh-model-navigator-0.5.0.tgz`), then add and enable the plugin.
+3. In the **Package Name or Address** (`包名或地址`) field, enter the **full local absolute path** to the downloaded `.tgz` file (for example, `/Users/yourname/Downloads/dsh-model-navigator-26.12.17.tgz`), then add and enable the plugin.
 
 ### Option 2: Install from Local Source
 

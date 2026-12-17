@@ -1,9 +1,9 @@
 # 更新日志 / Changelog
 
-本文件记录 DSH Model Navigator 的版本变化。格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
-版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
+本文件记录 DSH Model Navigator 的版本变化。格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
+自 `26.12.17` 起采用日期版本号：`YY.MM.DD` 用于常规/功能性发布（月日无前导零以兼容 SemVer），严重 bug 紧急修复发布使用 `YY.MM.DDfixN` 标记（如 `26.12.17fix1`）；此前版本（`0.1.x`–`0.4.0`）沿用语义化版本。
 
-## [0.5.0] — 2026-12-15
+## [26.12.17] — 2026-12-17
 
 ### 破坏性变更与版本门禁
 
@@ -39,7 +39,7 @@
 
 ### 验证与工具
 
-- 升级 `tools/verify-host.mjs` 适配 `0.3.0-rc.2`：支持 `dsh-client-ui-slots/lib/client.js` 与 `primitives/client`，校验 `meta.stylesheets`、`label`/`options`/`pane` 三子槽位、真实 Cordis 激活门禁、冷目录恢复、普通/可续聊/不可续聊子代理路由与零监听泄漏。
+- 升级 `tools/verify-host.mjs` 适配 `0.3.0-rc.2+`（已在 `0.3.0-rc.2` 与 `0.3.0-rc.3` 真实宿主模块上全部通过）：支持 `dsh-client-ui-slots/lib/client.js` 与 `primitives/client`，校验 `meta.stylesheets`、`label`/`options`/`pane` 三子槽位、真实 Cordis 激活门禁、冷目录恢复、普通/可续聊/不可续聊子代理路由与零监听泄漏。
 
 ## [0.4.0] — 2026-11-05
 
