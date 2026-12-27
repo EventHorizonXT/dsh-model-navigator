@@ -2,7 +2,7 @@
 
 [![Version](https://img.shields.io/badge/version-26.12.17-blue.svg)](https://github.com/EventHorizonXT/dsh-model-navigator/releases)
 [![Host](https://img.shields.io/badge/DeepSeek%20Harness-0.3.0--rc.3-0f172a.svg)](https://github.com/EventHorizonXT/dsh-model-navigator)
-[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](./LICENSE)
+[![License: MITNC-1.1](https://img.shields.io/badge/License-MITNC--1.1-red.svg)](./LICENSE)
 
 简体中文 · [English](./README.en.md) · [下载安装包 (v26.12.17)](https://github.com/EventHorizonXT/dsh-model-navigator/releases/download/v26.12.17/dsh-model-navigator-26.12.17.tgz) · [Releases](https://github.com/EventHorizonXT/dsh-model-navigator/releases) · [问题反馈](https://github.com/EventHorizonXT/dsh-model-navigator/issues)
 
@@ -98,6 +98,6 @@ npm run check
 
 ## 许可证与声明
 
-- **开源协议**：[MIT License](./LICENSE)
+- **开源协议**：[MITNC-1.1](./LICENSE)
 - **第三方声明**：[THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)
 - **反馈与建议**：欢迎提交至 [GitHub Issues](https://github.com/EventHorizonXT/dsh-model-navigator/issues)

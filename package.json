@@ -59,7 +59,7 @@
     "check": "node tools/build-client.mjs --with-embeds && node --test tests/*.test.mjs",
     "package": "node tools/package-tgz.mjs"
   },
-  "license": "MIT",
+  "license": "SEE LICENSE IN LICENSE",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/EventHorizonXT/dsh-model-navigator.git"
